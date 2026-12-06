@@ -293,9 +293,9 @@ test('listLeases: empty array when the leases dir does not exist', () => {
 
 test('listLeases reports every *.lock with its holder and liveness, and ignores other files', async () => {
   const dir = tmp('forge-lease-list-');
+  const dead = deadPid();
   const { child, held, exited } = holdFromChild(dir, 'live-holder', 'db');
   await held;
-  const dead = deadPid();
   const deadHolder = { name: 'old', pid: dead, sessionId: 'o', slug: 'dead-holder', cwd: dir, startedAt: new Date().toISOString() };
   fs.writeFileSync(leasePathFor(dir, 'old'), JSON.stringify(deadHolder));
   fs.writeFileSync(leasePathFor(dir, 'broken'), '{not json');
