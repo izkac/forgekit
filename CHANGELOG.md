@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.3.69 — 2026-12-06
+
+- **`debloat` LOC-reduction & simplification recommendations.**
+  - `debloat scan` now emits deterministic `simplification_candidates` (complex/deep-nested/long functions, duplicate clusters with saveable SLOC, oversized files, heavy direct deps) so `analyze` always surfaces concrete ways to write less, simpler code with identical features and behavior even when dead code is zero.
+  - Added `verbose_boilerplate` (`code`) and `verbose_non_parameterized_tests` (`tests`) action categories, plus `estimated_dep_loc_saved`, `complexity_impact`, and `behavior_guarantee` fields in the report schema/validator.
+  - `debloat render` adds a **Projected LOC Reduction & Simplification Impact** table right under the Scorecard and renders rewrite steps, complexity impact, and behavior-preservation guarantees per action.
+- **`debloat` skill discovery across harnesses.** Removed `disable-model-invocation: true` from `skills/debloat/SKILL.md` so natural-language invocation (`"Use the debloat skill to analyze code"`) works alongside `/debloat` in Claude Code, Antigravity, Cursor, Codex, and other harnesses.
+- **Windows `slots.mjs` rename retry.** Added `renameWithRetry` for transient `EPERM`/`EBUSY`/`EACCES` errors when a fast-path reader holds `slots.json` open during a concurrent slot write.
+
 ## 0.3.68 — 2026-12-06
 
 - **`debloat` skill and CLI.** New standalone global skill (`skills/debloat/`) and zero-dependency `debloat` bin (`areas`, `scan`, `signals`, `new`, `render`, `export`, `install`) for analyzing and safely cleaning bloat in **either `tests` or `code`** (strictly mutually exclusive).
