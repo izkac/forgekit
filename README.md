@@ -1,12 +1,13 @@
 # Forgekit
 
-Portable agent-skills monorepo. One package (`@izkac/forgekit`), three bins:
+Portable agent-skills monorepo. One package (`@izkac/forgekit`), four bins:
 
 | Bin | Role |
 |-----|------|
 | **`forgekit`** | Meta: install / list skills × agents |
 | **`forge`** | Forge workflow sessions |
 | **`review`** | Thorough code review pipeline |
+| **`debloat`** | Analyze and safely clean bloat in `tests` or `code` |
 
 **New here?** Read **[Forge day to day](docs/day-to-day.md)** — the operator's
 guide: what you type, what the agent does, pace, gates, fleet. Full reference:
@@ -26,7 +27,7 @@ npm i -g @izkac/forgekit
 
 # Pick skills and environments (arrow-key checkboxes; `a` = all)
 forgekit install
-# Environments: Claude Code, Cursor, Codex, GitHub Copilot, Gemini, Windsurf, opencode.
+# Environments: Claude Code, Cursor, Codex, GitHub Copilot, Gemini, Windsurf, opencode, Antigravity.
 # Pickers remember what you have installed; re-running reconciles the difference.
 # Also asks the planning engine (OpenSpec vs built-in specs). ADRs turn on by
 # picking an ADR skill (then it asks the ADR path, default docs/adr).
@@ -79,6 +80,7 @@ Aliases (single-skill shortcuts):
 ```bash
 forge install --cursor      # → forgekit install --skills forge --cursor
 review install --all        # → forgekit install --skills thorough-code-review --all-agents
+debloat install --all       # → forgekit install --skills debloat --all-agents
 ```
 
 OpenSpec CLI is optional — projects without it use the built-in specs engine (`forge doctor` reports readiness for whichever engine is configured).
@@ -92,7 +94,8 @@ forgekit/
   skills/archive-to-adr/
   skills/git-resolve-adr-conflict/
   skills/plain-language/
-  packages/cli/                 # @izkac/forgekit → forgekit + forge + review
+  skills/debloat/
+  packages/cli/                 # @izkac/forgekit → forgekit + forge + review + debloat
   templates/project/            # forge init
   templates/adr/                # decisions.md, ADR index, hooks
   docs/usage.md                 # how-to tutorial (start here)
@@ -100,6 +103,7 @@ forgekit/
   docs/agentic-evals.md         # run Forge vs no-Forge Harbor evaluations
   skills/forge/docs/forge.md    # full Forge reference (ships with skill)
   docs/thorough-code-review.md
+  docs/debloat.md
 ```
 
 ## forgekit (install)
@@ -178,6 +182,15 @@ Step-by-step with examples: [`docs/usage.md`](docs/usage.md).
 | `review install` | Alias → `forgekit install --skills thorough-code-review` |
 
 Thorough review does **not** auto-load — ask the agent explicitly. See `docs/thorough-code-review.md`.
+
+## Debloat CLI
+
+| Command | Purpose |
+|---------|---------|
+| `debloat areas` / `scan` / `signals` / `new` / `render` / `export` | Analyze & clean pipeline (`--target tests` XOR `--target code`) |
+| `debloat install` | Alias → `forgekit install --skills debloat` |
+
+Debloat does **not** auto-load — invoke it explicitly for either `tests` or `code`. See `docs/debloat.md`.
 
 ## Attribution
 

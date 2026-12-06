@@ -5,6 +5,7 @@
  * Canonical entry: `forgekit install`
  * Aliases: `forge install` → --skills forge
  *          `review install` → --skills thorough-code-review
+ *          `debloat install` → --skills debloat
  *
  * Usage:
  *   forgekit install
@@ -69,6 +70,11 @@ export const SKILLS = {
     nextHint:
       'Plain Language: always-on style for dev tasks. For every-session enforcement, paste PORTABLE-RULES.md into the agent’s global instructions (CLAUDE.md / AGENTS.md).',
   },
+  debloat: {
+    label: 'Debloat',
+    nextHint:
+      'Debloat: invoke explicitly for either `tests` or `code` (`analyze` / `clean`). CLI: `debloat areas|scan|signals|new|render|export`.',
+  },
 };
 
 export const SKILL_IDS = Object.freeze(Object.keys(SKILLS));
@@ -119,6 +125,12 @@ export const AGENTS = {
   opencode: {
     label: 'opencode',
     skillDir: agentsSkillDir,
+  },
+  antigravity: {
+    label: 'Antigravity',
+    skillDir: agentsSkillDir,
+    vendorLink: (home, skillId) =>
+      path.join(home, '.gemini', 'config', 'skills', skillId),
   },
 };
 
@@ -207,6 +219,7 @@ export function parseArgs(argv) {
     else if (arg === '--gemini') opts.agents.push('gemini');
     else if (arg === '--windsurf') opts.agents.push('windsurf');
     else if (arg === '--opencode') opts.agents.push('opencode');
+    else if (arg === '--antigravity') opts.agents.push('antigravity');
     else if (arg === '--adr') opts.adr = true;
     else if (arg === '--no-adr') opts.adr = false;
     else if (arg === '--adr-dir') opts.adrDir = argv[++i];
@@ -215,12 +228,7 @@ export function parseArgs(argv) {
     else if (arg === '--adr-project') opts.adrProject = true;
     else if (arg === '--no-adr-project') opts.noAdrProject = true;
     else if (arg === '--cwd') opts.cwd = argv[++i];
-    else if (
-      arg === 'forge' ||
-      arg === 'thorough-code-review' ||
-      arg === 'archive-to-adr' ||
-      arg === 'git-resolve-adr-conflict'
-    ) {
+    else if (Object.prototype.hasOwnProperty.call(SKILLS, arg)) {
       opts.skills.push(arg);
     } else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -234,16 +242,16 @@ function printHelp() {
   process.stdout.write(`Usage: forgekit install [options]
 
 Install one or more skills into ~/.agents/skills/ (one copy per skill).
-Claude Code and Windsurf get a directory symlink from their vendor skill
-path to that folder. Cursor, Codex, Copilot, Gemini, and OpenCode read
-~/.agents/skills/ directly.
+Claude Code, Windsurf, and Antigravity get a directory symlink from their
+vendor skill path to that folder. Cursor, Codex, Copilot, Gemini, and OpenCode
+read ~/.agents/skills/ directly.
 
 Options:
   --skills <ids>    Comma list: ${SKILL_IDS.join(', ')}
   --agents <ids>    Comma list: ${AGENT_IDS.join(', ')}
   --all-skills      Install every known skill
   --all-agents      Install for every agent environment
-  --cursor/--claude/--codex/--copilot/--gemini/--windsurf/--opencode
+  --cursor/--claude/--codex/--copilot/--gemini/--windsurf/--opencode/--antigravity
                     Shorthand agent flags (same as --agents)
   --prune           Reconcile: also remove installed skill×env pairs
                     outside the selection (implied by the full picker)
@@ -273,6 +281,7 @@ ADR path (default ${DEFAULT_ADR_DIR}) is only asked then.
 Aliases:
   forge install […]   → forgekit install --skills forge […]
   review install […]  → forgekit install --skills thorough-code-review […]
+  debloat install […] → forgekit install --skills debloat […]
 
 Examples:
   forgekit install

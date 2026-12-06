@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.68 — 2026-12-06
+
+- **`debloat` skill and CLI.** New standalone global skill (`skills/debloat/`) and zero-dependency `debloat` bin (`areas`, `scan`, `signals`, `new`, `render`, `export`, `install`) for analyzing and safely cleaning bloat in **either `tests` or `code`** (strictly mutually exclusive).
+  - Auto-discovers repository areas/modules and asks whether to run for **all areas** or **one area** when multiple exist.
+  - `analyze` computes deterministic Complexity Score (`0–100`, lower = simpler), Bloat Score (`0–100`, lower = leaner), and Lines of Code **without dependencies** and **with dependencies**, plus a persisted risk-tiered action plan under `.debloat/`.
+  - `clean` acts on the persisted analyze report under a strict zero-regression safety invariant: baseline verification before editing, tiered confirmation (Tier 3 `confirm_required` skipped unless explicitly approved), per-step verification with automatic rollback on failure, and a generated `before → after` delta report.
+  - Includes worked examples (`skills/debloat/examples.md`, `docs/debloat.md`) and unit + e2e verification (`packages/cli/src/debloat/*.test.mjs`, `scripts/e2e/debloat-workflow.mjs`).
+- **Antigravity harness support in `forgekit install`.** Added `antigravity` (`--antigravity`) to `AGENTS` with a directory symlink/junction at `~/.gemini/config/skills/<skill>` pointing at the canonical `~/.agents/skills/<skill>` copy, plus `--antigravity` parity in `forge init` and OpenSpec `--tools` filtering in `plan-engine.mjs`.
 - **Replay worktrees move next to the project.** They now live in a sibling folder
   `forge-replay-<project>/` (same drive, no dot folders in the path, removed after the
   run). Under `.forge/replay/` (0.3.67), Jest on Windows read `\.forge` in its testMatch
