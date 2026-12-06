@@ -80,7 +80,10 @@
           "required": ["score", "band"],
           "properties": {
             "score": { "type": "number", "minimum": 0, "maximum": 100 },
-            "band": { "type": "string", "enum": ["low", "moderate", "high", "critical"] }
+            "band": { "type": "string", "enum": ["low", "moderate", "high", "critical"] },
+            "static_score": { "type": "number", "minimum": 0, "maximum": 100 },
+            "timing_score": { "type": "number", "minimum": 0, "maximum": 100 },
+            "score_basis": { "type": "string", "enum": ["static", "static+timing"] }
           }
         }
       }

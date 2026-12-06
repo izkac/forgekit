@@ -237,6 +237,163 @@ export function classifyFile(relPath) {
   return { kind: 'other', ext };
 }
 
+const RUST_CFG_TEST_RE = /^\s*#\[\s*cfg\s*\(([^)]*)\)\s*\]/;
+
+/**
+ * Strip Rust comments and string/char literals from a single line for brace counting
+ * while updating multiline block-comment state.
+ * @param {string} line
+ * @param {{ inBlock: boolean }} state
+ * @returns {string}
+ */
+function stripRustLineForBraces(line, state) {
+  let out = '';
+  let inStr = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (state.inBlock) {
+      if (ch === '*' && next === '/') {
+        state.inBlock = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '/' && next === '/') break;
+    if (ch === '/' && next === '*') {
+      state.inBlock = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === "'") {
+      // Skip short char literal ('a', '\n', '\'') without swallowing lifetimes ('a, 'static).
+      if (next === '\\') {
+        let j = i + 2;
+        while (j < line.length && j - i <= 14) {
+          if (line[j] === "'") {
+            i = j;
+            break;
+          }
+          j += 1;
+        }
+        continue;
+      }
+      if (line[i + 2] === "'") {
+        i += 2;
+        continue;
+      }
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Split a Rust source file into production code vs inline `#[cfg(test)]` blocks.
+ * Preserves non-test files unchanged via a fast substring check.
+ * @param {string} content
+ * @returns {{ hasInlineTests: boolean, prodContent: string, testContent: string }}
+ */
+export function splitRustInlineTests(content) {
+  if (!content || !content.includes('cfg(')) {
+    return { hasInlineTests: false, prodContent: content, testContent: '' };
+  }
+  const lines = content.split(/\r?\n/);
+  /** @type {string[]} */
+  const prodLines = [];
+  /** @type {string[]} */
+  const testLines = [];
+  /** @type {string[]} */
+  let pendingLines = [];
+  let pendingAttr = false;
+  let inTestBlock = false;
+  let blockDepth = 0;
+  let hasInlineTests = false;
+  const commentState = { inBlock: false };
+
+  for (const line of lines) {
+    const cleaned = stripRustLineForBraces(line, commentState);
+    let opens = 0;
+    let closes = 0;
+    for (const ch of cleaned) {
+      if (ch === '{') opens += 1;
+      else if (ch === '}') closes += 1;
+    }
+
+    if (inTestBlock) {
+      testLines.push(line);
+      blockDepth += opens - closes;
+      if (blockDepth <= 0) {
+        inTestBlock = false;
+        blockDepth = 0;
+      }
+      continue;
+    }
+
+    if (!pendingAttr) {
+      const m = line.match(RUST_CFG_TEST_RE);
+      if (m && /\btest\b/.test(m[1]) && !/\bnot\s*\(\s*test\s*\)/.test(m[1])) {
+        pendingAttr = true;
+        pendingLines = [line];
+        continue;
+      }
+      prodLines.push(line);
+      continue;
+    }
+
+    // Inside a pending #[cfg(test)] item declaration.
+    pendingLines.push(line);
+    const trimmed = cleaned.trim();
+    if (!trimmed || trimmed.startsWith('#[')) {
+      continue;
+    }
+
+    if (opens > 0) {
+      hasInlineTests = true;
+      testLines.push(...pendingLines);
+      pendingLines = [];
+      pendingAttr = false;
+      blockDepth = opens - closes;
+      if (blockDepth > 0) inTestBlock = true;
+      continue;
+    }
+
+    if (trimmed.endsWith(';')) {
+      hasInlineTests = true;
+      testLines.push(...pendingLines);
+      pendingLines = [];
+      pendingAttr = false;
+      continue;
+    }
+  }
+
+  if (pendingLines.length > 0) {
+    prodLines.push(...pendingLines);
+  }
+
+  if (!hasInlineTests) {
+    return { hasInlineTests: false, prodContent: content, testContent: '' };
+  }
+  return {
+    hasInlineTests: true,
+    prodContent: prodLines.join('\n'),
+    testContent: testLines.join('\n'),
+  };
+}
+
 /**
  * List repo-relative files, honoring `.gitignore` when inside a git repo.
  * @param {string} repoRoot

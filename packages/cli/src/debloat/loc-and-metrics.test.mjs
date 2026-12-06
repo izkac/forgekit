@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { countFileLines, analyzeDependencyLoc } from './loc.mjs';
+import { splitRustInlineTests } from './classify.mjs';
 import { discoverAreas, resolveAreaSelection } from './areas.mjs';
-import { scanTargetMetrics, scoreBand } from './metrics.mjs';
+import { analyzeFileComplexity, scanTargetMetrics, scoreBand, stripLiteralsAndLineComments } from './metrics.mjs';
+import { planSignals } from './signals.mjs';
 
 test('countFileLines handles C-style comments and strings containing comment markers', () => {
   const js = [
@@ -263,6 +265,221 @@ test('tests target detects skipped tests, sleeps, assertion-free tests, and orph
     assert.ok(metrics.bloat.tests_breakdown.mock_or_stub.files === 1);
     assert.ok(metrics.bloat.tests_breakdown.fixture_or_snapshot.files === 1);
     assert.ok(metrics.bloat.score > 25);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('polyglot tokenizer handles Rust lifetimes, attributes, and pub/async/Go/Python/Kotlin functions', () => {
+  const rs = [
+    '#[derive(Debug)]',
+    "pub(crate) async fn parse<'a>(input: &'a str, sep: char) -> &'a str {",
+    "    if sep == '\\n' && input.len() > 0 {",
+    '        return input;',
+    '    }',
+    '    input',
+    '}',
+    'pub unsafe fn fast_copy(x: i32) -> i32 {',
+    '    match x {',
+    '        0 => 1,',
+    '        _ => x,',
+    '    }',
+    '}',
+  ].join('\n');
+
+  // Lifetimes and #[derive] must not be swallowed as strings or comments.
+  assert.equal(stripLiteralsAndLineComments('#[derive(Debug)]', '.rs'), '#[derive(Debug)]');
+  assert.ok(stripLiteralsAndLineComments("fn f<'a>(x: &'a str) -> i32 {", '.rs').includes('{'));
+  assert.equal(countFileLines(rs, '.rs').sloc, 13);
+
+  const cx = analyzeFileComplexity('src/lib.rs', rs, '.rs');
+  assert.deepEqual(
+    cx.functions.map((f) => f.name),
+    ['parse', 'fast_copy'],
+  );
+  assert.ok(cx.functions[0].cyclomatic >= 3);
+
+  // Go receiver method, Python async def, and Kotlin fun
+  const goCx = analyzeFileComplexity('srv.go', 'func (s *Srv) Handle(x int) int {\n  if x > 0 { return x }\n  return 0\n}\n', '.go');
+  assert.deepEqual(goCx.functions.map((f) => f.name), ['Handle']);
+
+  const pyCx = analyzeFileComplexity('app.py', 'async def fetch(x):\n    if x:\n        return x\n    return None\n', '.py');
+  assert.deepEqual(pyCx.functions.map((f) => f.name), ['fetch']);
+});
+
+test('splitRustInlineTests isolates #[cfg(test)] blocks into tests target and excludes them from code target', () => {
+  const rustFile = [
+    '#[cfg(not(test))]',
+    'pub fn prod_only() -> i32 { 1 }',
+    '',
+    'pub fn add(a: i32, b: i32) -> i32 {',
+    '    a + b',
+    '}',
+    '',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    use super::*;',
+    '    #[test]',
+    '    #[ignore = "slow"]',
+    '    fn test_add() {',
+    '        std::thread::sleep(std::time::Duration::from_millis(10));',
+    '        assert_eq!(add(1, 2), 3);',
+    '    }',
+    '}',
+  ].join('\n');
+
+  const split = splitRustInlineTests(rustFile);
+  assert.equal(split.hasInlineTests, true);
+  assert.ok(split.prodContent.includes('pub fn prod_only'));
+  assert.ok(split.prodContent.includes('pub fn add'));
+  assert.ok(!split.prodContent.includes('fn test_add'));
+  assert.ok(split.testContent.includes('fn test_add'));
+  assert.ok(!split.testContent.includes('pub fn add'));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'debloat-rust-inline-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'crates', 'core', 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.toml'),
+      '[workspace]\nmembers = ["crates/*"]\n',
+    );
+    fs.writeFileSync(path.join(dir, 'crates', 'core', 'Cargo.toml'), '[package]\nname = "core"\n');
+    fs.writeFileSync(path.join(dir, 'crates', 'core', 'src', 'lib.rs'), rustFile);
+
+    const codeAreas = discoverAreas(dir, 'code');
+    const testAreas = discoverAreas(dir, 'tests');
+    assert.equal(codeAreas.areas.length, 1);
+    assert.equal(testAreas.areas.length, 1);
+    assert.equal(testAreas.areas[0].id, 'crates-core');
+
+    const codeMetrics = scanTargetMetrics(dir, 'code', resolveAreaSelection(codeAreas, 'crates-core'));
+    const testMetrics = scanTargetMetrics(dir, 'tests', resolveAreaSelection(testAreas, 'crates-core'));
+    assert.equal(codeMetrics.loc.without_dependencies.sloc, 5);
+    assert.equal(testMetrics.loc.without_dependencies.sloc, 10);
+    assert.equal(testMetrics.bloat.skipped_tests, 1);
+    assert.equal(testMetrics.bloat.sleep_calls, 1);
+    assert.equal(testMetrics.bloat.assertion_free_test_files.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('planSignals discovers native Rust, Go, and Python analyzers on PATH', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'debloat-poly-signals-'));
+  const binDir = path.join(dir, 'fake-bin');
+  try {
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname = "demo"\n');
+    fs.writeFileSync(path.join(dir, 'go.mod'), 'module demo\n');
+    fs.writeFileSync(path.join(dir, 'pyproject.toml'), '[project]\nname = "demo"\n');
+    fs.writeFileSync(path.join(dir, 'src', 'lib.rs'), 'pub fn a() {}\n');
+
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    for (const bin of ['cargo', 'cargo-machete', 'staticcheck', 'ruff', 'vulture']) {
+      fs.writeFileSync(path.join(binDir, `${bin}${ext}`), '');
+    }
+
+    const plan = planSignals(dir, 'code', 'all', { pathEnv: binDir });
+    const names = plan.optional_analyzers.map((a) => a.name);
+    assert.ok(names.includes('cargo-clippy'));
+    assert.ok(names.includes('cargo-machete'));
+    assert.ok(names.includes('staticcheck'));
+    assert.ok(names.includes('ruff'));
+    assert.ok(names.includes('vulture'));
+    assert.ok(plan.verification_commands.includes('cargo test'));
+    assert.ok(plan.verification_commands.includes('go test ./...'));
+    assert.ok(plan.verification_commands.includes('pytest'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('analyzeDependencyLoc measures Rust Cargo [dependencies] vs [dev-dependencies] from local registry cache', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'debloat-cargo-deps-'));
+  const fakeCargoHome = path.join(dir, '.fake-cargo');
+  const regIndex = path.join(fakeCargoHome, 'registry', 'src', 'index.crates.io-12345');
+  try {
+    // Mixed monorepo: root package.json + Cargo workspace member under crates/core
+    fs.mkdirSync(path.join(dir, 'crates', 'core', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(regIndex, 'serde-json-1.0.0', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(regIndex, 'itoa-1.0.0', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(regIndex, 'tempfile-3.10.0', 'src'), { recursive: true });
+
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'mixed-root', dependencies: { chalk: '5.0.0' } }));
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[workspace]\nmembers = ["crates/*"]\n');
+    fs.writeFileSync(
+      path.join(dir, 'crates', 'core', 'Cargo.toml'),
+      [
+        '[package]',
+        'name = "core"',
+        'version = "0.1.0"',
+        '',
+        '[dependencies]',
+        'serde-json = "1.0.0"',
+        '',
+        '[dev-dependencies]',
+        'tempfile = "3.10.0"',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.lock'),
+      [
+        'version = 3',
+        '',
+        '[[package]]',
+        'name = "core"',
+        'version = "0.1.0"',
+        'dependencies = ["serde-json", "tempfile"]',
+        '',
+        '[[package]]',
+        'name = "serde-json"',
+        'version = "1.0.0"',
+        'source = "registry+https://github.com/rust-lang/crates.io-index"',
+        'dependencies = ["itoa 1.0.0"]',
+        '',
+        '[[package]]',
+        'name = "itoa"',
+        'version = "1.0.0"',
+        'source = "registry+https://github.com/rust-lang/crates.io-index"',
+        '',
+        '[[package]]',
+        'name = "tempfile"',
+        'version = "3.10.0"',
+        'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'crates', 'core', 'src', 'lib.rs'),
+      'use serde_json::Value;\npub fn parse() -> usize { 1 }\n',
+    );
+    fs.writeFileSync(
+      path.join(regIndex, 'serde-json-1.0.0', 'src', 'lib.rs'),
+      'pub struct Value;\npub fn a() {}\npub fn b() {}\n',
+    );
+    fs.writeFileSync(
+      path.join(regIndex, 'itoa-1.0.0', 'src', 'lib.rs'),
+      'pub fn fmt() {}\npub fn buf() {}\n',
+    );
+    fs.writeFileSync(
+      path.join(regIndex, 'tempfile-3.10.0', 'src', 'lib.rs'),
+      'pub fn tempdir() {}\n',
+    );
+
+    const codeDeps = analyzeDependencyLoc(dir, 'code', ['crates/core'], { cargoHome: fakeCargoHome });
+    assert.equal(codeDeps.ecosystem, 'rust');
+    assert.equal(codeDeps.status, 'measured');
+    assert.equal(codeDeps.direct_count, 1);
+    assert.equal(codeDeps.transitive_count, 1);
+    assert.equal(codeDeps.total_sloc, 5); // serde-json (3) + itoa (2), NOT tempfile (1)
+    assert.deepEqual(codeDeps.direct_names, ['serde-json']);
+
+    const testDeps = analyzeDependencyLoc(dir, 'tests', ['crates/core'], { cargoHome: fakeCargoHome });
+    assert.equal(testDeps.ecosystem, 'rust');
+    assert.equal(testDeps.status, 'measured');
+    assert.equal(testDeps.direct_count, 1);
+    assert.equal(testDeps.total_sloc, 1); // tempfile (1) only
+    assert.deepEqual(testDeps.direct_names, ['tempfile']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

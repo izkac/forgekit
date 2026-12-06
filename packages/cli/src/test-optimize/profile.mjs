@@ -19,7 +19,16 @@ import { pathToFileURL } from 'node:url';
 import { percentile } from '../debloat/metrics.mjs';
 import { toPosix } from '../debloat/classify.mjs';
 
-export const PROFILE_FORMATS = Object.freeze(['auto', 'jest', 'vitest', 'playwright', 'junit']);
+export const PROFILE_FORMATS = Object.freeze([
+  'auto',
+  'jest',
+  'vitest',
+  'playwright',
+  'junit',
+  'go-json',
+  'cargo-json',
+  'cargo-text',
+]);
 
 /**
  * Normalize a reported test file path relative to `repoRoot` when possible.
@@ -265,6 +274,229 @@ function parseJunitXml(xml, repoRoot) {
 }
 
 /**
+ * Parse `go test -json ./...` NDJSON stream.
+ * @param {string} raw
+ * @param {string} repoRoot
+ */
+function parseGoTestJson(raw, repoRoot) {
+  /** @type {Map<string, { file: string, duration_ms: number, tests: number, failed: number, skipped: number }>} */
+  const byPkg = new Map();
+  /** @type {Array<{ file: string, name: string, duration_ms: number, status: string }>} */
+  const tests = [];
+  let passed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let minTs = Infinity;
+  let maxTs = 0;
+  let pkgElapsedSum = 0;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let ev;
+    try {
+      ev = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (typeof ev.Time === 'string') {
+      const ts = Date.parse(ev.Time);
+      if (!Number.isNaN(ts)) {
+        if (ts < minTs) minTs = ts;
+        if (ts > maxTs) maxTs = ts;
+      }
+    }
+    const pkg = normalizeFilePath(String(ev.Package || '(pkg)'), repoRoot);
+    const action = String(ev.Action || '');
+    const durMs = typeof ev.Elapsed === 'number' && ev.Elapsed >= 0 ? Math.round(ev.Elapsed * 1000) : 0;
+
+    if (ev.Test) {
+      if (action !== 'pass' && action !== 'fail' && action !== 'skip') continue;
+      const status = action === 'pass' ? 'passed' : action === 'fail' ? 'failed' : 'skipped';
+      if (status === 'passed') passed += 1;
+      else if (status === 'failed') failed += 1;
+      else skipped += 1;
+
+      let entry = byPkg.get(pkg);
+      if (!entry) {
+        entry = { file: pkg, duration_ms: 0, tests: 0, failed: 0, skipped: 0 };
+        byPkg.set(pkg, entry);
+      }
+      entry.tests += 1;
+      entry.duration_ms += durMs;
+      if (status === 'failed') entry.failed += 1;
+      if (status === 'skipped') entry.skipped += 1;
+
+      tests.push({ file: pkg, name: String(ev.Test), duration_ms: durMs, status });
+    } else if (action === 'pass' || action === 'fail') {
+      pkgElapsedSum += durMs;
+      const entry = byPkg.get(pkg);
+      if (entry && durMs > entry.duration_ms) {
+        entry.duration_ms = durMs;
+      } else if (!entry && durMs > 0) {
+        byPkg.set(pkg, { file: pkg, duration_ms: durMs, tests: 0, failed: action === 'fail' ? 1 : 0, skipped: 0 });
+      }
+    }
+  }
+
+  const files = [...byPkg.values()];
+  const summedMs = files.reduce((s, f) => s + f.duration_ms, 0);
+  const wallMs =
+    Number.isFinite(minTs) && maxTs > minTs
+      ? Math.round(maxTs - minTs)
+      : pkgElapsedSum > 0
+        ? pkgElapsedSum
+        : summedMs;
+
+  return summarizeProfile('go-json', wallMs, files, tests, { passed, failed, skipped });
+}
+
+/**
+ * Derive a logical module/file group name from a Rust test path like `foo::bar::test_x`.
+ * @param {string} testName
+ * @param {string} [fallbackSuite]
+ * @returns {string}
+ */
+function rustTestGroup(testName, fallbackSuite = '(rust-tests)') {
+  const parts = String(testName).split('::');
+  if (parts.length >= 2) {
+    return parts.slice(0, -1).join('::');
+  }
+  return fallbackSuite;
+}
+
+/**
+ * Parse Rust libtest JSON (`cargo test -- -Z unstable-options --format json --report-time`).
+ * @param {string} raw
+ * @param {string} repoRoot
+ */
+function parseCargoJson(raw, repoRoot) {
+  /** @type {Map<string, { file: string, duration_ms: number, tests: number, failed: number, skipped: number }>} */
+  const byGroup = new Map();
+  /** @type {Array<{ file: string, name: string, duration_ms: number, status: string }>} */
+  const tests = [];
+  let passed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let suiteWallMs = 0;
+  let currentSuite = '(rust-tests)';
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const runMatch = trimmed.match(/^Running\s+(?:unittests\s+)?([^\s(]+)/);
+    if (runMatch) {
+      currentSuite = normalizeFilePath(runMatch[1], repoRoot);
+      continue;
+    }
+    if (!trimmed.startsWith('{')) continue;
+    let ev;
+    try {
+      ev = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (ev.type === 'suite' && (ev.event === 'ok' || ev.event === 'failed')) {
+      if (typeof ev.exec_time === 'number' && ev.exec_time > 0) {
+        suiteWallMs += Math.round(ev.exec_time * 1000);
+      }
+      continue;
+    }
+    if (ev.type !== 'test') continue;
+    if (ev.event !== 'ok' && ev.event !== 'failed' && ev.event !== 'ignored') continue;
+
+    const status = ev.event === 'ok' ? 'passed' : ev.event === 'failed' ? 'failed' : 'skipped';
+    if (status === 'passed') passed += 1;
+    else if (status === 'failed') failed += 1;
+    else skipped += 1;
+
+    const name = String(ev.name || '(unnamed)');
+    const durMs = typeof ev.exec_time === 'number' && ev.exec_time >= 0 ? Math.round(ev.exec_time * 1000) : 0;
+    const file = currentSuite !== '(rust-tests)' ? currentSuite : rustTestGroup(name, currentSuite);
+
+    let entry = byGroup.get(file);
+    if (!entry) {
+      entry = { file, duration_ms: 0, tests: 0, failed: 0, skipped: 0 };
+      byGroup.set(file, entry);
+    }
+    entry.tests += 1;
+    entry.duration_ms += durMs;
+    if (status === 'failed') entry.failed += 1;
+    if (status === 'skipped') entry.skipped += 1;
+
+    tests.push({ file, name, duration_ms: durMs, status });
+  }
+
+  const files = [...byGroup.values()];
+  const summedMs = files.reduce((s, f) => s + f.duration_ms, 0);
+  const wallMs = suiteWallMs > 0 ? suiteWallMs : summedMs;
+
+  return summarizeProfile('cargo-json', wallMs, files, tests, { passed, failed, skipped });
+}
+
+/**
+ * Parse stable Rust `cargo test -- --report-time` (or standard `cargo test`) text output.
+ * @param {string} raw
+ * @param {string} repoRoot
+ */
+function parseCargoText(raw, repoRoot) {
+  /** @type {Map<string, { file: string, duration_ms: number, tests: number, failed: number, skipped: number }>} */
+  const byGroup = new Map();
+  /** @type {Array<{ file: string, name: string, duration_ms: number, status: string }>} */
+  const tests = [];
+  let passed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let suiteWallMs = 0;
+  let currentSuite = '(rust-tests)';
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const runMatch = trimmed.match(/^Running\s+(?:unittests\s+)?([^\s(]+)/);
+    if (runMatch) {
+      currentSuite = normalizeFilePath(runMatch[1], repoRoot);
+      continue;
+    }
+    const resultMatch = trimmed.match(/^test result:\s+(?:ok|FAILED)\..*finished in\s+([0-9.]+)s/i);
+    if (resultMatch) {
+      const sec = Number.parseFloat(resultMatch[1]);
+      if (Number.isFinite(sec) && sec > 0) suiteWallMs += Math.round(sec * 1000);
+      continue;
+    }
+    const testMatch = trimmed.match(/^test\s+(.+?)\s+\.\.\.\s+(ok|FAILED|ignored)(?:\s+<([0-9.]+)s>)?$/);
+    if (!testMatch) continue;
+
+    const name = testMatch[1].trim();
+    const rawStatus = testMatch[2];
+    const sec = testMatch[3] ? Number.parseFloat(testMatch[3]) : 0;
+    const durMs = Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1000) : 0;
+
+    const status = rawStatus === 'ok' ? 'passed' : rawStatus === 'FAILED' ? 'failed' : 'skipped';
+    if (status === 'passed') passed += 1;
+    else if (status === 'failed') failed += 1;
+    else skipped += 1;
+
+    const file = currentSuite !== '(rust-tests)' ? currentSuite : rustTestGroup(name, currentSuite);
+    let entry = byGroup.get(file);
+    if (!entry) {
+      entry = { file, duration_ms: 0, tests: 0, failed: 0, skipped: 0 };
+      byGroup.set(file, entry);
+    }
+    entry.tests += 1;
+    entry.duration_ms += durMs;
+    if (status === 'failed') entry.failed += 1;
+    if (status === 'skipped') entry.skipped += 1;
+
+    tests.push({ file, name, duration_ms: durMs, status });
+  }
+
+  const files = [...byGroup.values()];
+  const summedMs = files.reduce((s, f) => s + f.duration_ms, 0);
+  const wallMs = suiteWallMs > 0 ? suiteWallMs : summedMs;
+
+  return summarizeProfile('cargo-text', wallMs, files, tests, { passed, failed, skipped });
+}
+
+/**
  * Aggregate summary metrics and Pareto concentration from parsed files & tests.
  * @param {string} format
  * @param {number} wallMs
@@ -316,6 +548,32 @@ export function parseTimingReport(raw, opts = {}) {
   if (format === 'junit' || (format === 'auto' && trimmed.startsWith('<'))) {
     return parseJunitXml(trimmed, repoRoot);
   }
+  if (format === 'go-json') return parseGoTestJson(trimmed, repoRoot);
+  if (format === 'cargo-json') return parseCargoJson(trimmed, repoRoot);
+  if (format === 'cargo-text') return parseCargoText(trimmed, repoRoot);
+
+  // Auto-detect NDJSON streams (`go test -json` or `cargo test --format json`) and cargo text before single-object JSON.
+  if (format === 'auto') {
+    const firstJsonLine = trimmed.split(/\r?\n/).find((l) => l.trim().startsWith('{'));
+    if (firstJsonLine && trimmed.includes('\n')) {
+      try {
+        const sample = JSON.parse(firstJsonLine.trim());
+        if (sample && typeof sample === 'object') {
+          if ('Action' in sample && 'Package' in sample) {
+            return parseGoTestJson(trimmed, repoRoot);
+          }
+          if ((sample.type === 'suite' || sample.type === 'test') && 'event' in sample) {
+            return parseCargoJson(trimmed, repoRoot);
+          }
+        }
+      } catch {
+        /* fall through to single-object JSON */
+      }
+    }
+    if (!trimmed.startsWith('{') && /^test\s+.+\s+\.\.\.\s+(?:ok|FAILED|ignored)/m.test(trimmed)) {
+      return parseCargoText(trimmed, repoRoot);
+    }
+  }
 
   let parsed;
   try {
@@ -332,7 +590,9 @@ export function parseTimingReport(raw, opts = {}) {
     return parseJestOrVitestJson(parsed, repoRoot, /** @type {'jest' | 'vitest'} */ (detected));
   }
 
-  throw new Error('Unrecognized timing report format. Supported: Jest JSON, Vitest JSON, Playwright JSON, JUnit XML.');
+  throw new Error(
+    'Unrecognized timing report format. Supported: Jest JSON, Vitest JSON, Playwright JSON, JUnit XML, go-json, cargo-json, cargo-text.',
+  );
 }
 
 /**
@@ -420,7 +680,7 @@ into wall time, parallelism ratio, Pareto skew, and top slowest files/tests.
 
 Options:
   --report <path>    Path to timing output file (required)
-  --format <fmt>     auto | jest | vitest | playwright | junit (default: auto)
+  --format <fmt>     auto | jest | vitest | playwright | junit | go-json | cargo-json | cargo-text (default: auto)
   --cwd <path>       Repository root for relative path normalization (default: cwd)
   --json             Machine-readable JSON output
   -h, --help         Show this help

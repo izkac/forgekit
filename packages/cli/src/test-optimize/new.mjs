@@ -153,12 +153,17 @@ export function runNew(opts, ctx = {}) {
 
   fs.writeFileSync(jsonPath, `${JSON.stringify(built.report, null, 2)}\n`, 'utf8');
 
+  const effectiveRisk = /** @type {Record<string, any>} */ (built.report.scan).risk;
+  const riskBreakdown =
+    typeof effectiveRisk.timing_score === 'number'
+      ? ` [static=${effectiveRisk.static_score}, timing=${effectiveRisk.timing_score}]`
+      : '';
   const lines = [
     `Scaffolded test-optimize ${opts.mode} report: ${jsonPath}`,
     `  report_id:        ${built.reportId}`,
     `  area:             ${selection.areaId} (${selection.label})`,
     `  runners:          ${scan.runners.join(', ') || 'unknown'}`,
-    `  speed_risk_score: ${scan.risk.score}/100 (${scan.risk.band})`,
+    `  speed_risk_score: ${effectiveRisk.score}/100 (${effectiveRisk.band})${riskBreakdown}`,
     `  timing_wall:      ${timingProfile ? `${formatDuration(timingProfile.total_wall_ms)} (${timingProfile.passed} passed, ${timingProfile.skipped} skipped)` : 'not attached yet (pass --timing <report>)'}`,
     `  sample_files:     ${scan.stratified_sample.length} file(s)`,
     '',
@@ -179,8 +184,8 @@ results and optional parsed runner timing metrics.
 Options:
   --mode <analyze|optimize>   Report mode (default: analyze)
   --area <id|all>             Test area ID from \`test-optimize areas\` (default: all)
-  --timing <path>             Runner timing file (Jest/Vitest/Playwright JSON or JUnit XML)
-  --format <fmt>              Timing format: auto|jest|vitest|playwright|junit (default: auto)
+  --timing <path>             Runner timing file (Jest/Vitest/Playwright JSON, JUnit XML, go-json, cargo-json, cargo-text)
+  --format <fmt>              Timing format: auto|jest|vitest|playwright|junit|go-json|cargo-json|cargo-text (default: auto)
   --parent <id|path>          Parent analyze report ID/path (required for --mode optimize)
   --out-dir <dir>             Output directory (default: .test-optimize)
   --cwd <path>                Repository root (default: cwd)

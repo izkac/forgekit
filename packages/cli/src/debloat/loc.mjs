@@ -10,6 +10,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { SOURCE_EXTENSIONS } from './classify.mjs';
 
@@ -17,6 +18,13 @@ const C_STYLE_EXTS = new Set([
   '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts',
   '.go', '.rs', '.java', '.kt', '.kts', '.cs', '.c', '.cc', '.cpp', '.cxx',
   '.h', '.hpp', '.swift', '.scala', '.php', '.css', '.scss', '.less',
+]);
+
+/** Extensions where single quotes delimit multi-character string literals (not Rust lifetimes or C char literals). */
+const SINGLE_QUOTE_STRING_EXTS = new Set([
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts',
+  '.php', '.rb', '.py', '.sh', '.bash', '.zsh', '.ps1', '.sql',
+  '.vue', '.svelte', '.css', '.scss', '.less',
 ]);
 
 const HASH_EXTS = new Set(['.sh', '.bash', '.zsh', '.rb', '.yaml', '.yml', '.toml', '.ps1']);
@@ -58,7 +66,7 @@ export function countFileLines(content, ext) {
   if (total === 0) return { total: 0, sloc: 0, comments: 0, blank: 0 };
 
   if (ext === '.py') return countPythonLines(lines);
-  if (C_STYLE_EXTS.has(ext)) return countCStyleLines(lines);
+  if (C_STYLE_EXTS.has(ext)) return countCStyleLines(lines, ext);
   if (SQL_EXTS.has(ext)) return countSqlLines(lines);
   if (HTML_EXTS.has(ext)) return countHtmlLines(lines);
   if (HASH_EXTS.has(ext)) return countHashLines(lines);
@@ -74,9 +82,38 @@ export function countFileLines(content, ext) {
 }
 
 /**
- * @param {string[]} lines
+ * Check if `line[pos]` starts a short character literal (`'a'`, `'\n'`, `'\''`, `'\u{...}'`)
+ * rather than a Rust lifetime (`'a`, `'static`, `'_`). Returns the index after the closing
+ * quote, or -1 if it is not a character literal.
+ * @param {string} line
+ * @param {number} pos
+ * @returns {number}
  */
-function countCStyleLines(lines) {
+export function matchCharLiteralEnd(line, pos) {
+  if (line[pos] !== "'") return -1;
+  const next = line[pos + 1];
+  if (!next) return -1;
+  if (next === '\\') {
+    // Escaped char literal like '\n', '\'', '\x7f', '\u{1F600}'
+    let j = pos + 2;
+    while (j < line.length && j - pos <= 14) {
+      if (line[j] === "'") return j + 1;
+      j += 1;
+    }
+    return -1;
+  }
+  if (line[pos + 2] === "'") {
+    return pos + 3;
+  }
+  return -1;
+}
+
+/**
+ * @param {string[]} lines
+ * @param {string} [ext]
+ */
+function countCStyleLines(lines, ext = '.js') {
+  const allowSingleQuoteStr = SINGLE_QUOTE_STRING_EXTS.has(ext);
   let sloc = 0;
   let comments = 0;
   let blank = 0;
@@ -135,10 +172,21 @@ function countCStyleLines(lines) {
         i += 2;
         continue;
       }
-      if (ch === '"' || ch === "'" || ch === '`') {
+      if (ch === '"' || ch === '`') {
         hasCode = true;
         inString = ch;
         i += 1;
+        continue;
+      }
+      if (ch === "'") {
+        hasCode = true;
+        if (allowSingleQuoteStr) {
+          inString = ch;
+          i += 1;
+        } else {
+          const charEnd = matchCharLiteralEnd(line, i);
+          i = charEnd !== -1 ? charEnd : i + 1;
+        }
         continue;
       }
       hasCode = true;
@@ -362,24 +410,44 @@ function measurePackageDir(pkgDir) {
 }
 
 /**
- * Collect Node/JS dependency SLOC for the selected target (`code` → prod deps,
- * `tests` → devDependencies) and area directories.
+ * Collect dependency SLOC for the selected target (`code` → runtime deps,
+ * `tests` → dev/test deps) and area directories.
+ *
+ * Respects area-local manifests first so a Rust crate inside a mixed JS+Rust
+ * monorepo measures Cargo dependencies rather than root `package.json`.
  *
  * @param {string} repoRoot
  * @param {'tests' | 'code'} target
  * @param {string[]} areaPaths repo-relative area paths (e.g. `['packages/cli']` or `['.']`)
+ * @param {{ cargoHome?: string }} [opts]
  */
-export function analyzeDependencyLoc(repoRoot, target, areaPaths) {
-  const manifestDirs = [...new Set(['.', ...areaPaths.filter(Boolean)])]
-    .map((rel) => (rel === '.' ? repoRoot : path.join(repoRoot, ...rel.split('/'))))
-    .filter((d) => fs.existsSync(path.join(d, 'package.json')));
+export function analyzeDependencyLoc(repoRoot, target, areaPaths, opts = {}) {
+  const scopedDirs = [...new Set(areaPaths.filter((p) => p && p !== '.'))].map((rel) =>
+    path.join(repoRoot, ...rel.split('/')),
+  );
+  const allDirs = [...new Set(['.', ...areaPaths.filter(Boolean)])].map((rel) =>
+    rel === '.' ? repoRoot : path.join(repoRoot, ...rel.split('/')),
+  );
 
+  const scopedPkgDirs = scopedDirs.filter((d) => fs.existsSync(path.join(d, 'package.json')));
+  const scopedCargoDirs = scopedDirs.filter((d) => fs.existsSync(path.join(d, 'Cargo.toml')));
+  const scopedGoDirs = scopedDirs.filter((d) => fs.existsSync(path.join(d, 'go.mod')));
+
+  // If the selected area(s) are purely Cargo (no local package.json), measure Rust deps directly.
+  if (scopedCargoDirs.length > 0 && scopedPkgDirs.length === 0) {
+    return analyzeCargoDeps(repoRoot, target, scopedCargoDirs, opts);
+  }
+  if (scopedGoDirs.length > 0 && scopedPkgDirs.length === 0) {
+    return analyzeNonNodeDeps(repoRoot, target, scopedDirs, opts);
+  }
+
+  const manifestDirs = allDirs.filter((d) => fs.existsSync(path.join(d, 'package.json')));
   if (manifestDirs.length > 0) {
     return analyzeNodeDeps(repoRoot, target, manifestDirs);
   }
 
-  // Non-Node fallback: check Cargo.lock / go.mod / Python manifests honestly.
-  return analyzeNonNodeDeps(repoRoot, target);
+  // Non-Node fallback: check Cargo.toml/Cargo.lock, go.mod, Python manifests.
+  return analyzeNonNodeDeps(repoRoot, target, allDirs, opts);
 }
 
 /**
@@ -546,16 +614,321 @@ function analyzeNodeDeps(repoRoot, target, manifestDirs) {
 }
 
 /**
+ * Parse a `Cargo.toml` file's `[package]` name and direct dependencies for `code`
+ * (`[dependencies]`) or `tests` (`[dev-dependencies]`) without external TOML deps.
+ * @param {string} tomlRaw
+ * @returns {{ pkgName: string | null, deps: string[], devDeps: string[] }}
+ */
+function parseCargoTomlDeps(tomlRaw) {
+  let section = '';
+  /** @type {string | null} */
+  let pkgName = null;
+  /** @type {string[]} */
+  const deps = [];
+  /** @type {string[]} */
+  const devDeps = [];
+
+  for (const rawLine of tomlRaw.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const secMatch = line.match(/^\[([^\]]+)\]$/);
+    if (secMatch) {
+      section = secMatch[1].trim();
+      continue;
+    }
+
+    if (section === 'package') {
+      const nm = line.match(/^name\s*=\s*"([^"]+)"/);
+      if (nm) pkgName = nm[1];
+      continue;
+    }
+
+    const isDevSection = section === 'dev-dependencies' || /\.dev-dependencies$/.test(section);
+    const isProdSection = section === 'dependencies' || (/\.dependencies$/.test(section) && !isDevSection && !section.startsWith('workspace.'));
+    const isSubDep = /^(?:.+\.)?(dev-dependencies|dependencies)\.([A-Za-z0-9_-]+)$/.exec(section);
+    if (isSubDep) {
+      const targetList = isSubDep[1] === 'dev-dependencies' ? devDeps : deps;
+      const pkgAlias = line.match(/^package\s*=\s*"([^"]+)"/);
+      const crateName = pkgAlias ? pkgAlias[1] : isSubDep[2];
+      if (!targetList.includes(crateName)) targetList.push(crateName);
+      continue;
+    }
+
+    if (isProdSection || isDevSection) {
+      const kv = line.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
+      if (!kv) continue;
+      const rhs = kv[2];
+      const pkgAlias = rhs.match(/\bpackage\s*=\s*"([^"]+)"/);
+      const crateName = pkgAlias ? pkgAlias[1] : kv[1];
+      const targetList = isDevSection ? devDeps : deps;
+      if (!targetList.includes(crateName)) targetList.push(crateName);
+    }
+  }
+
+  return { pkgName, deps, devDeps };
+}
+
+/**
+ * Parse `Cargo.lock` `[[package]]` blocks into a map of name → package entries.
+ * @param {string} lockRaw
+ * @returns {Array<{ name: string, version: string, source: string | null, dependencies: string[] }>}
+ */
+function parseCargoLock(lockRaw) {
+  /** @type {Array<{ name: string, version: string, source: string | null, dependencies: string[] }>} */
+  const pkgs = [];
+  const blocks = lockRaw.split(/^\[\[package\]\]\s*$/m).slice(1);
+  for (const block of blocks) {
+    const nameMatch = block.match(/^\s*name\s*=\s*"([^"]+)"/m);
+    const verMatch = block.match(/^\s*version\s*=\s*"([^"]+)"/m);
+    if (!nameMatch || !verMatch) continue;
+    const srcMatch = block.match(/^\s*source\s*=\s*"([^"]+)"/m);
+    const depsBlock = block.match(/^\s*dependencies\s*=\s*\[([\s\S]*?)\]/m);
+    /** @type {string[]} */
+    const dependencies = [];
+    if (depsBlock) {
+      for (const m of depsBlock[1].matchAll(/"([^"]+)"/g)) {
+        dependencies.push(m[1]);
+      }
+    }
+    pkgs.push({
+      name: nameMatch[1],
+      version: verMatch[1],
+      source: srcMatch ? srcMatch[1] : null,
+      dependencies,
+    });
+  }
+  return pkgs;
+}
+
+/**
+ * Locate cached crate source roots (`vendor/` or `$CARGO_HOME/registry/src/<index>/`).
+ * @param {string} repoRoot
+ * @param {{ cargoHome?: string }} [opts]
+ * @returns {string[]}
+ */
+function findCargoSourceRoots(repoRoot, opts = {}) {
+  /** @type {string[]} */
+  const roots = [];
+  const vendorDir = path.join(repoRoot, 'vendor');
+  if (fs.existsSync(vendorDir)) roots.push(vendorDir);
+
+  const cargoHome = opts.cargoHome ?? process.env.CARGO_HOME ?? path.join(os.homedir(), '.cargo');
+  const regSrc = path.join(cargoHome, 'registry', 'src');
+  if (fs.existsSync(regSrc)) {
+    try {
+      for (const entry of fs.readdirSync(regSrc, { withFileTypes: true })) {
+        if (entry.isDirectory()) roots.push(path.join(regSrc, entry.name));
+      }
+    } catch {
+      /* ignore unreadable registry dir */
+    }
+  }
+  return roots;
+}
+
+/**
+ * Measure Rust Cargo dependency SLOC (direct + transitive via `Cargo.lock` and local
+ * `vendor/` or `$CARGO_HOME/registry/src/<index>/`). Never fabricates SLOC if sources aren't cached.
+ * @param {string} repoRoot
+ * @param {'tests' | 'code'} target
+ * @param {string[]} cargoDirs
+ * @param {{ cargoHome?: string }} [opts]
+ */
+function analyzeCargoDeps(repoRoot, target, cargoDirs, opts = {}) {
+  const attribution =
+    target === 'code'
+      ? 'Cargo [dependencies] (direct + transitive)'
+      : 'Cargo [dev-dependencies] (test/bench toolchain, direct + transitive)';
+
+  /** @type {Set<string>} */
+  const workspaceCrates = new Set();
+  /** @type {Set<string>} */
+  const directDeps = new Set();
+
+  const dirsToRead = [...new Set([repoRoot, ...cargoDirs])].filter((d) =>
+    fs.existsSync(path.join(d, 'Cargo.toml')),
+  );
+  // Collect all workspace member names so internal crates aren't double-counted as third-party deps.
+  for (const dir of dirsToRead) {
+    try {
+      const parsed = parseCargoTomlDeps(fs.readFileSync(path.join(dir, 'Cargo.toml'), 'utf8'));
+      if (parsed.pkgName) workspaceCrates.add(parsed.pkgName);
+    } catch {
+      /* skip */
+    }
+  }
+
+  const targetDirs = cargoDirs.length > 0 ? cargoDirs : [repoRoot];
+  for (const dir of targetDirs) {
+    const tomlPath = path.join(dir, 'Cargo.toml');
+    if (!fs.existsSync(tomlPath)) continue;
+    try {
+      const parsed = parseCargoTomlDeps(fs.readFileSync(tomlPath, 'utf8'));
+      const list = target === 'code' ? parsed.deps : parsed.devDeps;
+      for (const name of list) directDeps.add(name);
+    } catch {
+      /* skip */
+    }
+  }
+
+  for (const ws of workspaceCrates) directDeps.delete(ws);
+
+  const lockPath = path.join(repoRoot, 'Cargo.lock');
+  const lockPkgs = fs.existsSync(lockPath)
+    ? parseCargoLock(fs.readFileSync(lockPath, 'utf8'))
+    : [];
+  for (const p of lockPkgs) {
+    if (!p.source) workspaceCrates.add(p.name);
+  }
+  for (const ws of workspaceCrates) directDeps.delete(ws);
+
+  if (directDeps.size === 0) {
+    return {
+      status: 'measured',
+      ecosystem: 'rust',
+      attribution,
+      direct_count: 0,
+      transitive_count: 0,
+      total_packages: 0,
+      total_sloc: 0,
+      total_files: 0,
+      total_bytes: 0,
+      direct_names: [],
+      missing_packages: [],
+      top_packages: [],
+      notes: [],
+    };
+  }
+
+  /** @type {Map<string, Array<{ name: string, version: string, source: string | null, dependencies: string[] }>>} */
+  const byName = new Map();
+  for (const p of lockPkgs) {
+    const arr = byName.get(p.name);
+    if (arr) arr.push(p);
+    else byName.set(p.name, [p]);
+  }
+
+  /** @type {Map<string, { name: string, version: string, direct: boolean }>} */
+  const resolved = new Map();
+  /** @type {Array<{ name: string, version?: string, direct: boolean }>} */
+  const queue = [...directDeps].map((name) => ({ name, direct: true }));
+
+  while (queue.length > 0) {
+    const item = queue.shift();
+    if (!item || workspaceCrates.has(item.name)) continue;
+    const candidates = byName.get(item.name) ?? [];
+    const match = item.version
+      ? candidates.find((c) => c.version === item.version) ?? candidates[0]
+      : candidates[0];
+    if (!match || !match.source) continue;
+
+    const key = `${match.name}@${match.version}`;
+    const existing = resolved.get(key);
+    if (existing) {
+      if (item.direct) existing.direct = true;
+      continue;
+    }
+    resolved.set(key, { name: match.name, version: match.version, direct: item.direct });
+
+    for (const depSpec of match.dependencies) {
+      const parts = depSpec.split(/\s+/);
+      queue.push({ name: parts[0], version: parts[1], direct: false });
+    }
+  }
+
+  const sourceRoots = findCargoSourceRoots(repoRoot, opts);
+  const findCrateDir = (name, version) => {
+    for (const root of sourceRoots) {
+      const withVer = path.join(root, `${name}-${version}`);
+      if (fs.existsSync(withVer)) return withVer;
+      const plain = path.join(root, name);
+      if (fs.existsSync(plain)) return plain;
+    }
+    return null;
+  };
+
+  /** @type {Array<{ name: string, version: string, direct: boolean, sloc: number, files: number, bytes: number }>} */
+  const measured = [];
+  /** @type {string[]} */
+  const missing = [];
+  let totalSloc = 0;
+  let totalFiles = 0;
+  let totalBytes = 0;
+
+  for (const pkg of resolved.values()) {
+    const dir = findCrateDir(pkg.name, pkg.version);
+    if (!dir) {
+      missing.push(`${pkg.name}@${pkg.version}`);
+      continue;
+    }
+    const stats = measurePackageDir(dir);
+    totalSloc += stats.sloc;
+    totalFiles += stats.files;
+    totalBytes += stats.bytes;
+    measured.push({
+      name: pkg.name,
+      version: pkg.version,
+      direct: pkg.direct,
+      sloc: stats.sloc,
+      files: stats.files,
+      bytes: stats.bytes,
+    });
+  }
+
+  measured.sort((a, b) => b.sloc - a.sloc || a.name.localeCompare(b.name));
+  const notes = [];
+  let status = 'measured';
+  if (measured.length === 0) {
+    status = 'unavailable';
+    notes.push(
+      resolved.size > 0
+        ? `Cargo.lock resolves ${resolved.size} crate(s), but sources were not found in vendor/ or local Cargo registry cache.`
+        : 'Cargo.lock missing or crate sources not cached locally; run `cargo fetch` to measure crate SLOC.',
+    );
+  } else if (missing.length > 0) {
+    status = 'partial';
+    notes.push(`${missing.length} resolved crate(s) not found in local Cargo registry cache.`);
+  } else {
+    notes.push('Measured from local Cargo registry cache / vendor directory.');
+  }
+
+  const directMeasured = measured.filter((m) => m.direct).length;
+  return {
+    status,
+    ecosystem: 'rust',
+    attribution,
+    direct_count: directDeps.size,
+    transitive_count: Math.max(0, measured.length - directMeasured),
+    total_packages: status === 'unavailable' ? resolved.size || lockPkgs.length : measured.length,
+    total_sloc: status === 'unavailable' ? null : totalSloc,
+    total_files: totalFiles,
+    total_bytes: totalBytes,
+    direct_names: [...directDeps].sort(),
+    missing_packages: missing.sort(),
+    top_packages: measured.slice(0, 10),
+    notes,
+  };
+}
+
+/**
  * Best-effort dependency LOC summary for Go/Rust/Python repos.
  * Never fabricates numbers when dependency sources aren't materialized locally.
  * @param {string} repoRoot
  * @param {'tests' | 'code'} target
+ * @param {string[]} [candidateDirs]
+ * @param {{ cargoHome?: string }} [opts]
  */
-function analyzeNonNodeDeps(repoRoot, target) {
+function analyzeNonNodeDeps(repoRoot, target, candidateDirs = [repoRoot], opts = {}) {
   const attribution =
     target === 'code'
       ? 'runtime dependencies'
       : 'test/dev dependencies';
+
+  // Rust Cargo.toml + Cargo.lock + local registry/vendor cache
+  const cargoDirs = candidateDirs.filter((d) => fs.existsSync(path.join(d, 'Cargo.toml')));
+  if (cargoDirs.length > 0 || fs.existsSync(path.join(repoRoot, 'Cargo.toml'))) {
+    return analyzeCargoDeps(repoRoot, target, cargoDirs.length > 0 ? cargoDirs : [repoRoot], opts);
+  }
 
   // Go vendor/
   if (fs.existsSync(path.join(repoRoot, 'go.mod'))) {
@@ -592,35 +965,6 @@ function analyzeNonNodeDeps(repoRoot, target) {
       missing_packages: [],
       top_packages: [],
       notes: ['No local vendor/ directory; run `go mod vendor` or inspect GOPATH module cache for dependency SLOC.'],
-    };
-  }
-
-  // Rust Cargo.lock
-  if (fs.existsSync(path.join(repoRoot, 'Cargo.toml'))) {
-    let lockPackages = 0;
-    const lockPath = path.join(repoRoot, 'Cargo.lock');
-    if (fs.existsSync(lockPath)) {
-      const raw = fs.readFileSync(lockPath, 'utf8');
-      lockPackages = (raw.match(/^\[\[package\]\]/gm) ?? []).length;
-    }
-    return {
-      status: 'unavailable',
-      ecosystem: 'rust',
-      attribution,
-      direct_count: 0,
-      transitive_count: lockPackages,
-      total_packages: lockPackages,
-      total_sloc: null,
-      total_files: 0,
-      total_bytes: 0,
-      direct_names: [],
-      missing_packages: [],
-      top_packages: [],
-      notes: [
-        lockPackages > 0
-          ? `Cargo.lock lists ${lockPackages} crate(s), but sources are outside the repo.`
-          : 'Cargo crate sources are outside the repo; dependency SLOC not locally materialized.',
-      ],
     };
   }
 

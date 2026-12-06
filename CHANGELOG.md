@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.3.71 — 2026-12-06
+
+- **Polyglot core (Layer 1) for `debloat` & `test-optimize`.**
+  - Fixed shared line/comment/function parsing so Rust lifetimes (`'a`, `'static`), attributes (`#[cfg(test)]`, `#[derive(...)]`), `pub(crate) async unsafe fn`, Go receiver methods, Python `async def`, and Kotlin `fun` are analyzed accurately.
+  - Added section-level Rust `#[cfg(test)]` splitting so inline unit tests inside `src/*.rs` are counted under `--target tests` (and `test-optimize`) and excluded from `debloat --target code`.
+  - Added zero-dependency timing parsers and auto-detection for `go-json` (`go test -json`), `cargo-json` (libtest JSON), and `cargo-text` (`cargo test -- --report-time`), plus timing hints for Cargo, Go, Maven, and Gradle.
+  - Made `test-optimize` speed risk scores **timing-aware**: measured wall clock, single-test/file outliers, Pareto skew, and parallelism blend with static risk (`scan.risk.static_score`, `scan.risk.timing_score`) so slow non-JS suites never score falsely "low".
+  - Expanded `debloat signals` with zero-spawn `PATH` discovery for native analyzers (`cargo-clippy`, `cargo-machete`, `cargo-udeps`, `cargo-bloat`, `staticcheck`, `deadcode`, `ruff`, `vulture`, `radon`) and Maven/Gradle/Ruby verification hints.
+- **Rust first-class + Go & Python rule packs (Layer 2).**
+  - `debloat` now resolves Cargo `[dependencies]` vs `[dev-dependencies]` through `Cargo.lock` and measures actual crate SLOC from `vendor/` or `$CARGO_HOME/registry/src/`, respects area-local Cargo manifests in mixed JS+Rust repos, and matches hyphenated Rust crate names against underscore imports.
+  - `test-optimize scan` now detects Cargo unoptimized dev/test deps (missing `[profile.dev.package."*"] opt-level = 2`), `--test-threads=1`, missing `cargo-nextest`, fragmented `tests/*.rs` binaries, unpaused `tokio::time::sleep`, `#[serial]`, heavy crypto/SSH/server constructors, low Go `t.Parallel()` adoption, missing `pytest-xdist`, and function-scoped heavy `conftest.py` fixtures, and uses non-JS risk weights when no JS runner is active.
+
 ## 0.3.70 — 2026-12-06
 
 - **`test-optimize` skill and zero-dependency CLI.** New standalone global skill (`skills/test-optimize/`) and `test-optimize` bin (`areas`, `scan`, `profile`, `new`, `render`, `export`, `install`) for analyzing slow test suites and speeding them up safely with A/B timing proof and strict zero-coverage-loss guarantees.

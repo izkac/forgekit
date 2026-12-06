@@ -53,11 +53,11 @@ Goal: pinpoint **why** tests are slow with hard numbers and persist a phased opt
    ```
    Inspect `config_findings`, `setup_traps`, `bottlenecks`, and `stratified_sample`.
 2. **Capture or parse real timing data**:
-   - If the user already has a timing artifact (Jest/Vitest/Playwright JSON or JUnit XML), parse it directly:
+   - If the user already has a timing artifact (Jest/Vitest/Playwright JSON, JUnit XML, `go test -json`, `cargo test --format json`, or `cargo test -- --report-time`), parse it directly:
      ```bash
      test-optimize profile --report <path>
      ```
-   - Otherwise, run the area's test runner **once** on the `stratified_sample` (or the full area if it finishes in <3 min) with JSON/JUnit timing output (see `timing_command_hints` from `test-optimize scan`), then scaffold the analyze report with that timing attached:
+   - Otherwise, run the area's test runner **once** on the `stratified_sample` (or the full area if it finishes in <3 min) with timing output (see `timing_command_hints` from `test-optimize scan`), then scaffold the analyze report with that timing attached (`new --timing` automatically blends measured timing into `scan.risk.score` so non-JS suites like Rust, Go, Python, and JVM get an honest risk score):
      ```bash
      test-optimize new --mode analyze --area <id|all> --timing .test-optimize/timing.json
      ```

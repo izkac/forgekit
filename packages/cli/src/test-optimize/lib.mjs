@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { SCORE_BANDS } from '../debloat/metrics.mjs';
+import { SCORE_BANDS, clampScore, scoreBand } from '../debloat/metrics.mjs';
 import { formatDuration } from './profile.mjs';
 
 export const TEST_OPTIMIZE_DIR = '.test-optimize';
@@ -75,6 +75,163 @@ export function slugify(input) {
       .replace(/^-+|-+$/g, '')
       .slice(0, 60) || 'all'
   );
+}
+
+/**
+ * Piecewise linear interpolation helper over sorted `[x, y]` knots.
+ * @param {number} value
+ * @param {Array<[number, number]>} knots
+ * @returns {number}
+ */
+function piecewiseLinear(value, knots) {
+  if (!Number.isFinite(value) || value <= knots[0][0]) return knots[0][1];
+  for (let i = 1; i < knots.length; i += 1) {
+    const [x0, y0] = knots[i - 1];
+    const [x1, y1] = knots[i];
+    if (value <= x1) {
+      const t = (value - x0) / (x1 - x0);
+      return y0 + t * (y1 - y0);
+    }
+  }
+  return knots[knots.length - 1][1];
+}
+
+/**
+ * Compute a language-agnostic `0–100` speed risk score directly from measured timing
+ * profile data (wall clock, single-test/file outliers, Pareto concentration, and
+ * parallelism ratio). Ensures slow Rust, Go, Python, JVM, or C# suites never report
+ * a misleading "low" risk score when static JS rules don't fire.
+ *
+ * @param {Record<string, any> | null | undefined} profile
+ * @returns {{ score: number, band: string, factors: { wall_clock: number, outliers: number, pareto_skew: number, low_parallelism: number } } | null}
+ */
+export function computeTimingRisk(profile) {
+  if (!profile || typeof profile.total_wall_ms !== 'number') return null;
+
+  const wallMs = Math.max(0, profile.total_wall_ms);
+  const maxFileMs = typeof profile.max_file_ms === 'number' ? Math.max(0, profile.max_file_ms) : 0;
+  const maxTestMs =
+    Array.isArray(profile.slowest_tests) && typeof profile.slowest_tests[0]?.duration_ms === 'number'
+      ? Math.max(0, profile.slowest_tests[0].duration_ms)
+      : 0;
+  const filesCount = typeof profile.files_count === 'number' ? profile.files_count : 0;
+  const testsTotal = typeof profile.tests_total === 'number' ? profile.tests_total : 0;
+  const pareto = typeof profile.pareto_top10_pct_share === 'number' ? profile.pareto_top10_pct_share : 0;
+  const parallel = typeof profile.parallelism_ratio === 'number' ? profile.parallelism_ratio : 1;
+
+  // 1. Wall-clock severity (15s -> 0, 2m -> 22, 5m -> 40, 10m -> 58, 20m -> 76, 30m -> 90, 45m+ -> 100)
+  const wallScore = piecewiseLinear(wallMs, [
+    [15_000, 0],
+    [60_000, 14],
+    [120_000, 22],
+    [300_000, 40],
+    [600_000, 58],
+    [1_200_000, 76],
+    [1_800_000, 90],
+    [2_700_000, 100],
+  ]);
+
+  // 2. Single-test / single-file outlier severity
+  const testOutlier = piecewiseLinear(maxTestMs, [
+    [1_000, 0],
+    [5_000, 25],
+    [15_000, 50],
+    [60_000, 78],
+    [180_000, 95],
+    [300_000, 100],
+  ]);
+  const fileOutlier = piecewiseLinear(maxFileMs, [
+    [5_000, 0],
+    [20_000, 25],
+    [60_000, 50],
+    [180_000, 75],
+    [480_000, 95],
+    [600_000, 100],
+  ]);
+  const outlierScore = Math.max(testOutlier, fileOutlier);
+
+  // 3. Pareto skew (only meaningful when wall time >= 30s and >= 3 files/groups)
+  const paretoScore =
+    wallMs >= 30_000 && filesCount >= 3
+      ? piecewiseLinear(pareto, [
+          [35, 0],
+          [55, 35],
+          [70, 65],
+          [85, 90],
+          [95, 100],
+        ])
+      : 0;
+
+  // 4. Low parallelism (only meaningful when wall time >= 30s and suite has >= 2 files or >= 10 tests)
+  const parallelScore =
+    wallMs >= 30_000 && (filesCount >= 2 || testsTotal >= 10)
+      ? piecewiseLinear(parallel, [
+          [1.0, 85],
+          [1.5, 65],
+          [2.0, 48],
+          [3.0, 22],
+          [4.0, 0],
+        ])
+      : 0;
+
+  const score = clampScore(
+    wallScore * 0.4 + outlierScore * 0.3 + paretoScore * 0.15 + parallelScore * 0.15,
+  );
+  return {
+    score,
+    band: scoreBand(score),
+    factors: {
+      wall_clock: clampScore(wallScore),
+      outliers: clampScore(outlierScore),
+      pareto_skew: clampScore(paretoScore),
+      low_parallelism: clampScore(parallelScore),
+    },
+  };
+}
+
+/**
+ * Blend a static scan's `risk` with measured timing profile risk when timing data exists.
+ * Never mutates the input scan object.
+ *
+ * @param {Record<string, any>} scan
+ * @param {Record<string, any> | null | undefined} timingProfile
+ * @returns {Record<string, any>}
+ */
+export function applyTimingRisk(scan, timingProfile) {
+  if (!scan || !scan.risk) return scan;
+  const staticScore = typeof scan.risk.static_score === 'number' ? scan.risk.static_score : scan.risk.score;
+  const timingRisk = computeTimingRisk(timingProfile);
+  if (!timingRisk) {
+    return {
+      ...scan,
+      risk: {
+        ...scan.risk,
+        static_score: staticScore,
+        score_basis: 'static',
+      },
+    };
+  }
+
+  // When timing reveals real slowness beyond static heuristics (common for Rust/Go/Python/JVM),
+  // let measured timing carry 70% weight so slow suites never look falsely "low".
+  // When timing is faster than static risk, keep static visible (75% static / 25% timing).
+  const blended =
+    timingRisk.score > staticScore
+      ? clampScore(timingRisk.score * 0.7 + staticScore * 0.3)
+      : clampScore(staticScore * 0.75 + timingRisk.score * 0.25);
+
+  return {
+    ...scan,
+    risk: {
+      ...scan.risk,
+      score: blended,
+      band: scoreBand(blended),
+      static_score: staticScore,
+      timing_score: timingRisk.score,
+      score_basis: 'static+timing',
+      timing_factors: timingRisk.factors,
+    },
+  };
 }
 
 /**
@@ -188,13 +345,16 @@ export function buildOptimizeSkeleton(opts) {
       ? parentActions.map((a) => ({ ...a }))
       : [];
 
+  const effectiveScan = applyTimingRisk(scan, timingProfile);
+  const effectiveBeforeScan = beforeScan ? applyTimingRisk(beforeScan, beforeProfile) : null;
+
   /** @type {Record<string, unknown>} */
   const report = {
     report_id: reportId,
     mode,
     created_at: now.toISOString(),
     scope,
-    scan,
+    scan: effectiveScan,
     timing_profile: timingProfile,
     summary: {
       headline: '',
@@ -205,9 +365,9 @@ export function buildOptimizeSkeleton(opts) {
 
   if (parentReport) report.parent_report = parentReport;
   if (mode === 'optimize') {
-    if (beforeScan) report.before_scan = beforeScan;
+    if (effectiveBeforeScan) report.before_scan = effectiveBeforeScan;
     if (beforeProfile) report.before_timing_profile = beforeProfile;
-    report.delta = computeOptimizationDelta(beforeScan, scan, beforeProfile, timingProfile);
+    report.delta = computeOptimizationDelta(effectiveBeforeScan, effectiveScan, beforeProfile, timingProfile);
     report.verification = {
       baseline: [],
       ab_benchmarks: [],
@@ -493,7 +653,7 @@ export function formatSummary(report) {
     `report_id: ${report.report_id}`,
     `mode: ${report.mode}`,
     `area: ${report.scope?.area ?? 'all'} (${report.scope?.area_label ?? 'all areas'})`,
-    `speed_risk_score: ${s.risk?.score ?? 0}/100 (${s.risk?.band ?? 'low'})`,
+    `speed_risk_score: ${s.risk?.score ?? 0}/100 (${s.risk?.band ?? 'low'})${typeof s.risk?.timing_score === 'number' ? ` [static=${s.risk.static_score ?? s.risk.score}, timing=${s.risk.timing_score}]` : ''}`,
     `timing_wall: ${p ? formatDuration(p.total_wall_ms) : 'not captured yet'}`,
     `tests: ${p ? `passed=${p.passed}, failed=${p.failed}, skipped=${p.skipped}` : `${s.test_files_scanned ?? 0} files scanned`}`,
   ];
@@ -558,8 +718,12 @@ export function renderMarkdown(report) {
   } else {
     out.push('| Metric | Value | Notes |');
     out.push('| ------ | ----- | ----- |');
+    const timingNote =
+      typeof s.risk?.timing_score === 'number'
+        ? `static=${s.risk.static_score ?? s.risk.score}, timing=${s.risk.timing_score} (wall=${s.risk.timing_factors?.wall_clock ?? 0}, outliers=${s.risk.timing_factors?.outliers ?? 0}, pareto=${s.risk.timing_factors?.pareto_skew ?? 0}, parallel=${s.risk.timing_factors?.low_parallelism ?? 0})`
+        : `config=${s.risk.factors?.runner_and_worker_config ?? 0}, setup=${s.risk.factors?.setup_and_db_lifecycle ?? 0}, modules=${s.risk.factors?.module_graph_and_env_split ?? 0}, waits=${s.risk.factors?.waits_subprocesses_and_cpu_sinks ?? 0}`;
     out.push(
-      `| **Speed risk score** (0–100, lower is better) | **${s.risk.score}** (${s.risk.band}) | config=${s.risk.factors?.runner_and_worker_config ?? 0}, setup=${s.risk.factors?.setup_and_db_lifecycle ?? 0}, modules=${s.risk.factors?.module_graph_and_env_split ?? 0}, waits=${s.risk.factors?.waits_subprocesses_and_cpu_sinks ?? 0} |`,
+      `| **Speed risk score** (0–100, lower is better) | **${s.risk.score}** (${s.risk.band}) | ${timingNote} |`,
     );
     out.push(
       `| **Measured wall time** | ${p ? `**${formatDuration(p.total_wall_ms)}**` : '_not timed yet_'} | ${p ? `worker=${formatDuration(p.total_worker_ms)} (${p.parallelism_ratio}x parallelism), p50=${formatDuration(p.p50_file_ms)}, p95=${formatDuration(p.p95_file_ms)}, max=${formatDuration(p.max_file_ms)}` : 'Run timing command on stratified sample and attach via `test-optimize profile`'} |`,

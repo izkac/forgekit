@@ -86,8 +86,31 @@ export function detectAreaRunners(repoRoot, areaRelPath) {
       configFiles.push(areaRelPath === '.' ? 'pyproject.toml' : `${areaRelPath}/pyproject.toml`);
     }
   }
-  if (fs.existsSync(path.join(dir, 'go.mod'))) runners.add('go');
-  if (fs.existsSync(path.join(dir, 'Cargo.toml'))) runners.add('cargo');
+  if (fs.existsSync(path.join(dir, 'go.mod'))) {
+    runners.add('go');
+    configFiles.push(areaRelPath === '.' ? 'go.mod' : `${areaRelPath}/go.mod`);
+  }
+  if (fs.existsSync(path.join(dir, 'Cargo.toml'))) {
+    runners.add('cargo');
+    configFiles.push(areaRelPath === '.' ? 'Cargo.toml' : `${areaRelPath}/Cargo.toml`);
+  }
+  if (fs.existsSync(path.join(dir, '.cargo', 'config.toml'))) {
+    runners.add('cargo');
+    configFiles.push(areaRelPath === '.' ? '.cargo/config.toml' : `${areaRelPath}/.cargo/config.toml`);
+  }
+  if (fs.existsSync(path.join(dir, '.config', 'nextest.toml'))) {
+    runners.add('cargo');
+    configFiles.push(areaRelPath === '.' ? '.config/nextest.toml' : `${areaRelPath}/.config/nextest.toml`);
+  }
+  if (fs.existsSync(path.join(dir, 'pom.xml'))) {
+    runners.add('maven');
+    configFiles.push(areaRelPath === '.' ? 'pom.xml' : `${areaRelPath}/pom.xml`);
+  }
+  if (fs.existsSync(path.join(dir, 'build.gradle')) || fs.existsSync(path.join(dir, 'build.gradle.kts'))) {
+    runners.add('gradle');
+    const gf = fs.existsSync(path.join(dir, 'build.gradle.kts')) ? 'build.gradle.kts' : 'build.gradle';
+    configFiles.push(areaRelPath === '.' ? gf : `${areaRelPath}/${gf}`);
+  }
 
   const runnerList = [...runners].sort();
   return {
@@ -119,6 +142,18 @@ function suggestTimingHint(runners, areaRelPath) {
   }
   if (runners.includes('node:test')) {
     return `node --test --test-reporter=junit --test-reporter-destination=.test-optimize/timing.xml <sample-files>${prefix}`;
+  }
+  if (runners.includes('cargo')) {
+    return `cargo nextest run --profile ci (JUnit XML) or cargo test -- --report-time > .test-optimize/timing.txt${prefix}`;
+  }
+  if (runners.includes('go')) {
+    return `go test -json ./... > .test-optimize/timing.json${prefix}`;
+  }
+  if (runners.includes('maven')) {
+    return `mvn test (parse target/surefire-reports/TEST-*.xml via --format junit)${prefix}`;
+  }
+  if (runners.includes('gradle')) {
+    return `./gradlew test (parse build/test-results/test/TEST-*.xml via --format junit)${prefix}`;
   }
   return null;
 }

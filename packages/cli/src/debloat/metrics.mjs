@@ -14,9 +14,10 @@ import {
   TEST_CATEGORIES,
   classifyFile,
   listRepoFiles,
+  splitRustInlineTests,
   toPosix,
 } from './classify.mjs';
-import { analyzeDependencyLoc, countFileLines } from './loc.mjs';
+import { analyzeDependencyLoc, countFileLines, matchCharLiteralEnd } from './loc.mjs';
 
 export const OVERSIZED_FILE_SLOC = 400;
 export const LONG_FUNCTION_SLOC = 60;
@@ -67,15 +68,26 @@ export function percentile(values, p) {
 const BRANCH_RE = /\b(if|else\s+if|for|while|case|catch|elif|except|match)\b|&&|\|\||\?\?|\?[^.?:\s]/g;
 const IMPORT_RE = /^\s*(import\s+|export\s+.*\s+from\s+|const\s+.*=\s*require\(|from\s+\S+\s+import\s+|use\s+\S+|#include\s+)/gm;
 const FUNC_START_RE =
-  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:public|private|protected|static|async|override|\s)*([A-Za-z_$][\w$]*)\s*\([^;]*\)\s*\{|def\s+([A-Za-z_]\w*)\s*\(|fn\s+([A-Za-z_]\w*)|func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*))/;
-const NON_FUNC_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'return', 'else', 'try']);
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+([A-Za-z_]\w*)|func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)|(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(|(?:public|private|protected|internal|static|final|abstract|override|suspend|async|virtual|\s)*fun\s+([A-Za-z_]\w*)|(?:public|private|protected|static|async|override|\s)*([A-Za-z_$][\w$]*)\s*\([^;]*\)\s*\{)/;
+const NON_FUNC_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'return', 'else', 'try', 'match', 'loop', 'where']);
+
+const HASH_COMMENT_EXTS = new Set(['.py', '.rb', '.sh', '.bash', '.zsh', '.yaml', '.yml', '.toml', '.ps1']);
+const SINGLE_QUOTE_STRING_EXTS = new Set([
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts',
+  '.php', '.rb', '.py', '.sh', '.bash', '.zsh', '.ps1', '.sql',
+  '.vue', '.svelte',
+]);
 
 /**
- * Strip string literals and comments from one line so branch/brace counts stay accurate.
+ * Strip string literals and line comments from one line so branch/brace counts stay accurate
+ * across JS/TS, Rust (preserving `'a` lifetimes and `#[cfg(...)]` attributes), Go, Python, and C-family languages.
  * @param {string} line
+ * @param {string} [ext]
  * @returns {string}
  */
-function stripLiteralsAndLineComments(line) {
+export function stripLiteralsAndLineComments(line, ext = '') {
+  const hashIsComment = HASH_COMMENT_EXTS.has(ext);
+  const singleQuoteIsString = !ext || SINGLE_QUOTE_STRING_EXTS.has(ext);
   let out = '';
   let inStr = null;
   for (let i = 0; i < line.length; i += 1) {
@@ -90,10 +102,25 @@ function stripLiteralsAndLineComments(line) {
       continue;
     }
     if (ch === '/' && next === '/') break;
-    if (ch === '#') break;
-    if (ch === '"' || ch === "'" || ch === '`') {
+    if (hashIsComment && ch === '#') break;
+    if (ch === '"' || ch === '`') {
       inStr = ch;
       out += '""';
+      continue;
+    }
+    if (ch === "'") {
+      if (singleQuoteIsString) {
+        inStr = ch;
+        out += '""';
+        continue;
+      }
+      const charEnd = matchCharLiteralEnd(line, i);
+      if (charEnd !== -1) {
+        out += "''";
+        i = charEnd - 1;
+        continue;
+      }
+      out += ch;
       continue;
     }
     out += ch;
@@ -127,7 +154,7 @@ export function analyzeFileComplexity(relPath, content, ext) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
 
-    const cleaned = stripLiteralsAndLineComments(raw);
+    const cleaned = stripLiteralsAndLineComments(raw, ext);
     const cleanedTrim = cleaned.trim();
     if (!cleanedTrim) continue;
 
@@ -151,7 +178,7 @@ export function analyzeFileComplexity(relPath, content, ext) {
     // Check function declaration start.
     const fm = cleaned.match(FUNC_START_RE);
     if (fm) {
-      const fnName = fm[1] || fm[2] || fm[3] || fm[4] || fm[5] || fm[6];
+      const fnName = fm[1] || fm[2] || fm[3] || fm[4] || fm[5] || fm[6] || fm[7];
       if (fnName && !NON_FUNC_KEYWORDS.has(fnName)) {
         if (activeFn) {
           functions.push({
@@ -246,8 +273,8 @@ export function analyzeFileComplexity(relPath, content, ext) {
  * @param {string} line
  * @returns {string}
  */
-function normalizeCloneLine(line) {
-  const stripped = stripLiteralsAndLineComments(line).trim();
+function normalizeCloneLine(line, ext = '') {
+  const stripped = stripLiteralsAndLineComments(line, ext).trim();
   if (!stripped) return '';
   if (/^[{}()[\];,]+$/.test(stripped)) return '';
   return stripped
@@ -269,7 +296,7 @@ export function detectDuplicates(items, windowSize = DUPLICATE_WINDOW_LINES) {
     /** @type {Array<{ lineNo: number, norm: string, raw: string }>} */
     const sigLines = [];
     for (let i = 0; i < rawLines.length; i += 1) {
-      const norm = normalizeCloneLine(rawLines[i]);
+      const norm = normalizeCloneLine(rawLines[i], item.ext);
       if (norm.length >= 6) {
         sigLines.push({ lineNo: i + 1, norm, raw: rawLines[i].trim() });
       }
@@ -373,10 +400,14 @@ const ENTRYPOINT_BASENAMES = new Set([
 const COMMENTED_CODE_RE = /^\s*(?:\/\/|#)\s*(?:const|let|var|function|import|export|return|if\s*\(|for\s*\(|while\s*\(|class\s+|def\s+|fn\s+|func\s+|await\s+)/gm;
 const STALE_MARKER_RE = /\b(TODO|FIXME|HACK|XXX|DEPRECATED|OBSOLETE|TEMP)\b/g;
 
-const SKIPPED_TEST_RE = /\b(?:(?:test|it|describe|suite|context)\.skip|xit|xdescribe|xtest|t\.Skip\b)|@pytest\.mark\.skip|#\[ignore\]/g;
-const SLEEP_TEST_RE = /\b(?:setTimeout\s*\(|sleep\s*\(|time\.sleep\s*\(|time\.Sleep\s*\(|Thread\.sleep\s*\()/g;
-const TEST_CASE_RE = /\b(?:test|it)\s*\(|def\s+test_|func\s+Test[A-Z]|#\[test\]/g;
-const ASSERTION_RE = /\b(?:assert(?:\s*\(|\.[A-Za-z_]\w*|\s+[^\s])|expect\s*\(|should\.[A-Za-z_]\w*|t\.(?:Error|Fatal|Fail)\w*\s*\(|assert_eq!|assert_ne!|assert!|pytest\.raises)/;
+const SKIPPED_TEST_RE =
+  /\b(?:(?:test|it|describe|suite|context)\.skip|xit|xdescribe|xtest|t\.Skip\b)|@pytest\.mark\.skip|#\[ignore\b|@(?:Disabled|Ignore)\b/g;
+const SLEEP_TEST_RE =
+  /\b(?:setTimeout\s*\(|sleep\s*\(|time\.sleep\s*\(|time\.Sleep\s*\(|Thread\.[Ss]leep\s*\(|thread::sleep\s*\(|tokio::time::sleep\s*\(|asyncio\.sleep\s*\()/g;
+const TEST_CASE_RE =
+  /\b(?:test|it)\s*\(|(?:async\s+)?def\s+test_|func\s+Test[A-Z]|#\[(?:[A-Za-z0-9_]+::)*test\b|@Test\b|\[(?:Fact|Theory|Test)\]/g;
+const ASSERTION_RE =
+  /\b(?:assert(?:\s*\(|\.[A-Za-z_]\w*|\s+[^\s])|expect\s*\(|should\.[A-Za-z_]\w*|t\.(?:Error|Fatal|Fail)\w*\s*\(|assert_eq!|assert_ne!|assert!|debug_assert(?:_eq|_ne)?!|pytest\.raises)/;
 
 /**
  * Collect declared entrypoints from package.json (`bin`, `main`, `module`, `exports`, `scripts`).
@@ -483,9 +514,14 @@ function findUnusedDirectDeps(directNames, searchCorpus) {
   /** @type {string[]} */
   const unused = [];
   for (const name of directNames) {
-    // Type packages and ESLint/plugin packages can be referenced implicitly; still check basename/name.
+    // Type packages, ESLint/plugin packages, and Rust crates (hyphen -> underscore in `use` statements).
     const shortName = name.startsWith('@') ? name.split('/')[1] || name : name;
-    if (searchCorpus.includes(name) || (name.startsWith('@types/') && searchCorpus.includes(shortName))) {
+    const rustIdent = name.replace(/-/g, '_');
+    if (
+      searchCorpus.includes(name) ||
+      (rustIdent !== name && searchCorpus.includes(rustIdent)) ||
+      (name.startsWith('@types/') && searchCorpus.includes(shortName))
+    ) {
       continue;
     }
     unused.push(name);
@@ -529,10 +565,24 @@ export function scanTargetMetrics(repoRoot, target, selection, opts = {}) {
 
   for (const rel of selection.files) {
     const cls = classifyFile(rel);
-    if (cls.kind !== target) continue;
+    const isRustProdFile = cls.kind === 'code' && cls.ext === '.rs';
+    if (cls.kind !== target && !(target === 'tests' && isRustProdFile)) continue;
     let content;
+    let testCategory = cls.testCategory;
     try {
-      content = fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8');
+      const raw = fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8');
+      if (isRustProdFile) {
+        const split = splitRustInlineTests(raw);
+        if (target === 'tests') {
+          if (!split.hasInlineTests) continue;
+          content = split.testContent;
+          testCategory = 'unit_or_spec';
+        } else {
+          content = split.prodContent;
+        }
+      } else {
+        content = raw;
+      }
     } catch {
       continue;
     }
@@ -552,16 +602,21 @@ export function scanTargetMetrics(repoRoot, target, selection, opts = {}) {
       staleMarkers += (content.match(STALE_MARKER_RE) ?? []).length;
     }
 
-    if (target === 'tests' && cls.testCategory) {
-      testBreakdown[cls.testCategory].files += 1;
-      testBreakdown[cls.testCategory].sloc += counts.sloc;
+    if (target === 'tests' && testCategory) {
+      testBreakdown[testCategory].files += 1;
+      testBreakdown[testCategory].sloc += counts.sloc;
       if (isSource) {
         skippedTests += (content.match(SKIPPED_TEST_RE) ?? []).length;
         sleepCalls += (content.match(SLEEP_TEST_RE) ?? []).length;
         if (
-          (cls.testCategory === 'unit_or_spec' || cls.testCategory === 'integration_or_e2e') &&
+          (testCategory === 'unit_or_spec' || testCategory === 'integration_or_e2e') &&
           TEST_CASE_RE.test(content) &&
-          !ASSERTION_RE.test(content.split(/\r?\n/).map(stripLiteralsAndLineComments).join('\n'))
+          !ASSERTION_RE.test(
+            content
+              .split(/\r?\n/)
+              .map((line) => stripLiteralsAndLineComments(line, cls.ext))
+              .join('\n'),
+          )
         ) {
           assertionFreeTestFiles.push(rel);
         }
@@ -574,7 +629,7 @@ export function scanTargetMetrics(repoRoot, target, selection, opts = {}) {
       content,
       ext: cls.ext,
       ...counts,
-      testCategory: cls.testCategory,
+      testCategory,
       imports: cx.imports,
       max_depth: cx.max_depth,
       functions: cx.functions,
@@ -595,7 +650,8 @@ export function scanTargetMetrics(repoRoot, target, selection, opts = {}) {
         continue;
       }
       try {
-        const content = fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8');
+        const raw = fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8');
+        const content = cls.ext === '.rs' ? splitRustInlineTests(raw).prodContent : raw;
         codeSloc += countFileLines(content, cls.ext).sloc;
       } catch {
         /* skip */

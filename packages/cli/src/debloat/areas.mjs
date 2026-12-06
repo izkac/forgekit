@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadWorkspaces } from '../lib/workspaces.mjs';
-import { assertTarget, classifyFile, listRepoFiles, toPosix } from './classify.mjs';
+import { assertTarget, classifyFile, listRepoFiles, splitRustInlineTests, toPosix } from './classify.mjs';
 import { countFileLines } from './loc.mjs';
 
 const CONTAINER_DIRS = ['apps', 'services', 'packages', 'libs', 'modules', 'crates', 'cmd', 'internal'];
@@ -244,14 +244,32 @@ export function discoverAreas(repoRoot, target, opts = {}) {
 
   for (const rel of repoFiles) {
     const cls = classifyFile(rel);
-    if (cls.kind !== validTarget) continue;
+    const isRustProdFile = cls.kind === 'code' && cls.ext === '.rs';
+    if (cls.kind !== validTarget && !(validTarget === 'tests' && isRustProdFile)) continue;
+
+    let content = null;
+    if (isRustProdFile) {
+      try {
+        const raw = fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8');
+        const split = splitRustInlineTests(raw);
+        if (validTarget === 'tests') {
+          if (!split.hasInlineTests) continue;
+          content = split.testContent;
+        } else {
+          content = split.prodContent;
+        }
+      } catch {
+        continue;
+      }
+    }
+
     const areaId = matchFileToArea(rel, rawAreas);
     const bucket = buckets.get(areaId);
     if (!bucket) continue;
     bucket.files.push(rel);
     try {
-      const content = fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8');
-      bucket.sloc += countFileLines(content, cls.ext).sloc;
+      const text = content ?? fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8');
+      bucket.sloc += countFileLines(text, cls.ext).sloc;
     } catch {
       /* skip unreadable file */
     }
