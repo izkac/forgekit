@@ -1,6 +1,6 @@
 # Forgekit
 
-Portable agent-skills monorepo. One package (`@izkac/forgekit`), four bins:
+Portable agent-skills monorepo. One package (`@izkac/forgekit`), five bins:
 
 | Bin | Role |
 |-----|------|
@@ -8,6 +8,7 @@ Portable agent-skills monorepo. One package (`@izkac/forgekit`), four bins:
 | **`forge`** | Forge workflow sessions |
 | **`review`** | Thorough code review pipeline |
 | **`debloat`** | Analyze and safely clean bloat in `tests` or `code` |
+| **`test-optimize`** | Analyze slow test suites and optimize runtime safely |
 
 **New here?** Read **[Forge day to day](docs/day-to-day.md)** — the operator's
 guide: what you type, what the agent does, pace, gates, fleet. Full reference:
@@ -81,6 +82,7 @@ Aliases (single-skill shortcuts):
 forge install --cursor      # → forgekit install --skills forge --cursor
 review install --all        # → forgekit install --skills thorough-code-review --all-agents
 debloat install --all       # → forgekit install --skills debloat --all-agents
+test-optimize install --all # → forgekit install --skills test-optimize --all-agents
 ```
 
 OpenSpec CLI is optional — projects without it use the built-in specs engine (`forge doctor` reports readiness for whichever engine is configured).
@@ -95,7 +97,8 @@ forgekit/
   skills/git-resolve-adr-conflict/
   skills/plain-language/
   skills/debloat/
-  packages/cli/                 # @izkac/forgekit → forgekit + forge + review + debloat
+  skills/test-optimize/
+  packages/cli/                 # @izkac/forgekit → forgekit + forge + review + debloat + test-optimize
   templates/project/            # forge init
   templates/adr/                # decisions.md, ADR index, hooks
   docs/usage.md                 # how-to tutorial (start here)
@@ -104,6 +107,7 @@ forgekit/
   skills/forge/docs/forge.md    # full Forge reference (ships with skill)
   docs/thorough-code-review.md
   docs/debloat.md
+  docs/test-optimize.md
 ```
 
 ## forgekit (install)
@@ -191,6 +195,15 @@ Thorough review does **not** auto-load — ask the agent explicitly. See `docs/t
 | `debloat install` | Alias → `forgekit install --skills debloat` |
 
 Debloat does **not** auto-load — invoke it explicitly for either `tests` or `code`. See `docs/debloat.md`.
+
+## Test Optimize CLI
+
+| Command | Purpose |
+|---------|---------|
+| `test-optimize areas` / `scan` / `profile` / `new` / `render` / `export` | Analyze slow test suites & optimize safely with A/B timing proof |
+| `test-optimize install` | Alias → `forgekit install --skills test-optimize` |
+
+See `docs/test-optimize.md`.
 
 ## Attribution
 

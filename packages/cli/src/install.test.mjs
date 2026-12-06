@@ -732,3 +732,20 @@ test('npmInvocation runs node npm-cli.js on Windows instead of npm.cmd', () => {
 test('runningFromMonorepo is true in this checkout', () => {
   assert.equal(runningFromMonorepo(), true);
 });
+
+test('test-optimize skill is registered and installs cleanly across harnesses', () => {
+  assert.ok(SKILL_IDS.includes('test-optimize'));
+  const opts = parseArgs(['--skill', 'test-optimize', '--claude', '--antigravity']);
+  assert.deepEqual(opts.skills, ['test-optimize']);
+  assert.deepEqual(opts.agents, ['claude', 'antigravity']);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forgekit-test-optimize-'));
+  try {
+    const res = installSkillsToAgents(['test-optimize'], ['claude', 'antigravity'], { home });
+    assert.equal(res.every((r) => r.status === 'installed'), true);
+    assertVendorLink(home, 'claude', 'test-optimize');
+    assertVendorLink(home, 'antigravity', 'test-optimize');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

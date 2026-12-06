@@ -55,7 +55,7 @@ test('versionLine names the bin, since three of them share one package', () => {
 });
 
 test('every bin answers --version and -v with its own name', () => {
-  for (const bin of ['forge.mjs', 'forgekit.mjs', 'review.mjs', 'debloat.mjs']) {
+  for (const bin of ['forge.mjs', 'forgekit.mjs', 'review.mjs', 'debloat.mjs', 'test-optimize.mjs']) {
     const name = path.basename(bin, '.mjs');
     for (const flag of ['--version', '-v']) {
       const r = runBin(bin, [flag]);

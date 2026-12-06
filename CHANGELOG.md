@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.3.70 — 2026-12-06
+
+- **`test-optimize` skill and zero-dependency CLI.** New standalone global skill (`skills/test-optimize/`) and `test-optimize` bin (`areas`, `scan`, `profile`, `new`, `render`, `export`, `install`) for analyzing slow test suites and speeding them up safely with A/B timing proof and strict zero-coverage-loss guarantees.
+  - Auto-discovers test areas/modules and runners (`jest`, `vitest`, `playwright`, `cypress`, `node:test`, `pytest`, `go`, `cargo`) and asks whether to scope to **all areas** or **one area** when multiple exist.
+  - `test-optimize scan` audits runner configs, setup/harness files, and test files for high-impact slowness traps (worker memory thrash, uncapped `vmForks`/`jsdom`, global `afterEach` `importActual`, all-collection `deleteMany`, heavy icon/route barrels, pure tests trapped in DB/DOM suites, sleeps, missing `userEvent` `delay: null`) and generates a deterministic stratified benchmark sample (up to 20 files).
+  - `test-optimize profile` parses Jest JSON, Vitest JSON, Playwright JSON, and JUnit XML timing reports with zero dependencies and computes wall clock, worker time, p50/p95/max file latency, Pareto concentration, and pass/fail/skip counts.
+  - `optimize` mode requires a persisted `.test-optimize/*-<area>-analyze.json` plan, enforces measured A/B sample proof, anti-flake repeat runs, strict test-count parity (`passed_after >= passed_before`, `skipped_after <= skipped_before`, `failed_after === 0`), and automatic rollback on regression or failure.
+  - Includes worked examples (`skills/test-optimize/examples.md`, `docs/test-optimize.md`) and unit + e2e verification (`packages/cli/src/test-optimize/*.test.mjs`, `scripts/e2e/test-optimize-workflow.mjs`).
+- **Forge slow-suite integration.** `forge analyze` now aggregates full Tier-3 `sessions/*/verify-runs.jsonl` durations into `verifyRuns` and prints a one-line `test-optimize analyze` hint whenever full runs reach 10+ minutes; documented in `skills/forge/references/test-strategy.md`.
+
 ## 0.3.69 — 2026-12-06
 
 - **`debloat` LOC-reduction & simplification recommendations.**

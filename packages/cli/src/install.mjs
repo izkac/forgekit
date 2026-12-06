@@ -6,6 +6,7 @@
  * Aliases: `forge install` → --skills forge
  *          `review install` → --skills thorough-code-review
  *          `debloat install` → --skills debloat
+ *          `test-optimize install` → --skills test-optimize
  *
  * Usage:
  *   forgekit install
@@ -74,6 +75,11 @@ export const SKILLS = {
     label: 'Debloat',
     nextHint:
       'Debloat: invoke explicitly for either `tests` or `code` (`analyze` / `clean`). CLI: `debloat areas|scan|signals|new|render|export`.',
+  },
+  'test-optimize': {
+    label: 'Test Optimize',
+    nextHint:
+      'Test Optimize: analyze slow test suites and optimize them safely with A/B timing proof. CLI: `test-optimize areas|scan|profile|new|render|export`.',
   },
 };
 
@@ -279,9 +285,10 @@ deselected ones are removed. You are also asked whether to plan with OpenSpec
 ADR path (default ${DEFAULT_ADR_DIR}) is only asked then.
 
 Aliases:
-  forge install […]   → forgekit install --skills forge […]
-  review install […]  → forgekit install --skills thorough-code-review […]
-  debloat install […] → forgekit install --skills debloat […]
+  forge install […]         → forgekit install --skills forge […]
+  review install […]        → forgekit install --skills thorough-code-review […]
+  debloat install […]       → forgekit install --skills debloat […]
+  test-optimize install […] → forgekit install --skills test-optimize […]
 
 Examples:
   forgekit install
