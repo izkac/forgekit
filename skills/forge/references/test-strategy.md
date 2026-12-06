@@ -72,6 +72,10 @@ Full runs take a cross-session lock, so a second session's full run waits instea
 
 **Do not** re-run tier 2 narrow commands at verify — audit them instead.
 
+### When Tier-3 full runs are slow (>10 min)
+
+Tiering avoids running the full suite repeatedly, but if a single workspace's Tier-3 run takes 15+ minutes or hours, optimize the suite itself in a separate pass with the **`test-optimize`** skill (`test-optimize analyze` → phased `test-optimize optimize` with A/B timing proof and zero coverage loss). `forge analyze` flags this automatically when full `verify-runs.jsonl` runs cross 10 minutes.
+
 ## Quick reference
 
 | Tier | Who | When | Scope |

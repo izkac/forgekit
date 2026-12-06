@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { buildAnalysis, formatAnalysis } from './analyze.mjs';
+import { buildAnalysis, formatAnalysis, SLOW_VERIFY_RUN_MS } from './analyze.mjs';
 
 function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), prefix)));
@@ -846,6 +846,7 @@ test('the review-yield table is a top-level `reviewYield` key, pace-keyed, with 
     'byPhase',
     'reviewYield',
     'dispatches',
+    'verifyRuns',
     'grades',
   ]);
   assert.deepEqual(Object.keys(parsed.reviewYield), ['brisk']);
@@ -984,4 +985,57 @@ test('brainstorm signal: formatAnalysis prints one summary line for spec churn a
   const text = formatAnalysis(buildAnalysis({ cwd }));
   assert.match(text, /Spec churn: 1 session/);
   assert.match(text, /mean assumptions captured: 3\.0/);
+});
+
+/* ---------- Tier-3 verify-runs slowness nudge ---------- */
+
+test('verifyRuns: aggregates full verify durations and prints test-optimize hint when slow', () => {
+  const cwd = project({
+    digests: [digest('s1', { metrics: compact() })],
+  });
+  const s1Dir = path.join(cwd, '.forge', 'sessions', 's1');
+  fs.mkdirSync(s1Dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(s1Dir, 'verify-runs.jsonl'),
+    [
+      JSON.stringify({ scope: 'group', durationMs: 900_000 }),
+      JSON.stringify({ scope: 'full', durationMs: 420_000 }),
+      JSON.stringify({ scope: 'full', durationMs: SLOW_VERIFY_RUN_MS + 120_000 }),
+      JSON.stringify({ scope: 'full', durationMs: SLOW_VERIFY_RUN_MS + 300_000 }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const analysis = buildAnalysis({ cwd });
+  assert.equal(analysis.verifyRuns.fullCount, 3);
+  assert.equal(analysis.verifyRuns.slowRuns, 2);
+  assert.equal(analysis.verifyRuns.maxDurationMs, SLOW_VERIFY_RUN_MS + 300_000);
+  assert.equal(analysis.verifyRuns.medianDurationMs, SLOW_VERIFY_RUN_MS + 120_000);
+
+  const text = formatAnalysis(analysis);
+  assert.match(text, /Tier-3 verify runs:.*across 3 full run/);
+  assert.match(text, /test-optimize analyze/);
+});
+
+test('verifyRuns: stays silent when full verify runs are under threshold or only group runs are slow', () => {
+  const cwd = project({
+    digests: [digest('s1', { metrics: compact() })],
+  });
+  const s1Dir = path.join(cwd, '.forge', 'sessions', 's1');
+  fs.mkdirSync(s1Dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(s1Dir, 'verify-runs.jsonl'),
+    [
+      JSON.stringify({ scope: 'group', durationMs: SLOW_VERIFY_RUN_MS * 2 }),
+      JSON.stringify({ scope: 'full', durationMs: 120_000 }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const analysis = buildAnalysis({ cwd });
+  assert.equal(analysis.verifyRuns.fullCount, 1);
+  assert.equal(analysis.verifyRuns.slowRuns, 0);
+
+  const text = formatAnalysis(analysis);
+  assert.doesNotMatch(text, /test-optimize analyze/);
 });

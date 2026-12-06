@@ -76,6 +76,35 @@ function readSlotsFile(file) {
 }
 
 /**
+ * On Windows, `renameSync` throws EPERM/EBUSY when another process (like a
+ * fast-path `readSlotsFile` reader or AV scanner) briefly holds `to` open.
+ * @param {string} from
+ * @param {string} to
+ */
+function renameWithRetry(from, to) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = /** @type {NodeJS.ErrnoException} */ (err).code;
+      if (
+        process.platform === 'win32' &&
+        (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') &&
+        attempt < 7
+      ) {
+        const until = Date.now() + 15 * (attempt + 1);
+        while (Date.now() < until) {
+          // brief synchronous backoff for transient Windows file handle
+        }
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+/**
  * This checkout's slot: 0 for the main worktree and for non-git directories.
  *
  * @param {string} cwd
@@ -134,7 +163,7 @@ export function slotFor(cwd, { notify = (m) => process.stderr.write(`${m}\n`) } 
       try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(tmp, next, 'utf8');
-        fs.renameSync(tmp, file);
+        renameWithRetry(tmp, file);
       } catch (err) {
         notify(`[forge] Warning: could not record the slot in ${file} (${/** @type {Error} */ (err).message}) — it may change on the next run`);
         try {
@@ -294,7 +323,7 @@ export function writeSlotEnvFile(cwd, { slot, warn = (m) => process.stderr.write
     const tmp = `${file}.tmp-${process.pid}`;
     try {
       fs.writeFileSync(tmp, content, 'utf8');
-      fs.renameSync(tmp, file);
+      renameWithRetry(tmp, file);
     } catch (err) {
       try {
         fs.unlinkSync(tmp);

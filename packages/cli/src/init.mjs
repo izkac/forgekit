@@ -107,6 +107,7 @@ export function parseArgs(argv) {
     else if (arg === '--gemini') opts.agents.push('gemini');
     else if (arg === '--windsurf') opts.agents.push('windsurf');
     else if (arg === '--opencode') opts.agents.push('opencode');
+    else if (arg === '--antigravity') opts.agents.push('antigravity');
     else if (arg === '--agents') {
       throw new Error(
         '--agents is no longer a project init target; skills are user-global now. Run `forgekit install` (pick Cursor, Codex, …).',
@@ -133,7 +134,7 @@ Options:
   --cursor          Cursor (.cursor/commands, rules, hooks)
   --claude          Claude Code (.claude/commands, rules, hooks)
   --codex           Codex CLI (.codex/rules)
-  --copilot/--gemini/--windsurf/--opencode
+  --copilot/--gemini/--windsurf/--opencode/--antigravity
                     Offered in the picker for parity with \`forgekit install\`;
                     driven by the global skill (no per-project wiring yet)
   --all             Every offered environment
@@ -952,7 +953,7 @@ async function main(argv = process.argv.slice(2)) {
   if (selected.length === 0) {
     if (!process.stdin.isTTY) {
       process.stderr.write(
-        'No agents specified. Pass --cursor/--claude/--codex/--copilot/--gemini/--windsurf/--opencode/--all, or run in a TTY.\n',
+        'No agents specified. Pass --cursor/--claude/--codex/--copilot/--gemini/--windsurf/--opencode/--antigravity/--all, or run in a TTY.\n',
       );
       return 1;
     }

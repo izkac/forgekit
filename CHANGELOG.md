@@ -8,6 +8,46 @@
   creates any of those, so agents were sent to files that don't exist. All now point at
   `~/.agents/skills/forge/`. Run `forge init` (rules) and `forge overlay` (OpenSpec skills)
   in a project to pick up the fix.
+
+## 0.3.71 — 2026-12-06
+
+- **Polyglot core (Layer 1) for `debloat` & `test-optimize`.**
+  - Fixed shared line/comment/function parsing so Rust lifetimes (`'a`, `'static`), attributes (`#[cfg(test)]`, `#[derive(...)]`), `pub(crate) async unsafe fn`, Go receiver methods, Python `async def`, and Kotlin `fun` are analyzed accurately.
+  - Added section-level Rust `#[cfg(test)]` splitting so inline unit tests inside `src/*.rs` are counted under `--target tests` (and `test-optimize`) and excluded from `debloat --target code`.
+  - Added zero-dependency timing parsers and auto-detection for `go-json` (`go test -json`), `cargo-json` (libtest JSON), and `cargo-text` (`cargo test -- --report-time`), plus timing hints for Cargo, Go, Maven, and Gradle.
+  - Made `test-optimize` speed risk scores **timing-aware**: measured wall clock, single-test/file outliers, Pareto skew, and parallelism blend with static risk (`scan.risk.static_score`, `scan.risk.timing_score`) so slow non-JS suites never score falsely "low".
+  - Expanded `debloat signals` with zero-spawn `PATH` discovery for native analyzers (`cargo-clippy`, `cargo-machete`, `cargo-udeps`, `cargo-bloat`, `staticcheck`, `deadcode`, `ruff`, `vulture`, `radon`) and Maven/Gradle/Ruby verification hints.
+- **Rust first-class + Go & Python rule packs (Layer 2).**
+  - `debloat` now resolves Cargo `[dependencies]` vs `[dev-dependencies]` through `Cargo.lock` and measures actual crate SLOC from `vendor/` or `$CARGO_HOME/registry/src/`, respects area-local Cargo manifests in mixed JS+Rust repos, and matches hyphenated Rust crate names against underscore imports.
+  - `test-optimize scan` now detects Cargo unoptimized dev/test deps (missing `[profile.dev.package."*"] opt-level = 2`), `--test-threads=1`, missing `cargo-nextest`, fragmented `tests/*.rs` binaries, unpaused `tokio::time::sleep`, `#[serial]`, heavy crypto/SSH/server constructors, low Go `t.Parallel()` adoption, missing `pytest-xdist`, and function-scoped heavy `conftest.py` fixtures, and uses non-JS risk weights when no JS runner is active.
+
+## 0.3.70 — 2026-12-06
+
+- **`test-optimize` skill and zero-dependency CLI.** New standalone global skill (`skills/test-optimize/`) and `test-optimize` bin (`areas`, `scan`, `profile`, `new`, `render`, `export`, `install`) for analyzing slow test suites and speeding them up safely with A/B timing proof and strict zero-coverage-loss guarantees.
+  - Auto-discovers test areas/modules and runners (`jest`, `vitest`, `playwright`, `cypress`, `node:test`, `pytest`, `go`, `cargo`) and asks whether to scope to **all areas** or **one area** when multiple exist.
+  - `test-optimize scan` audits runner configs, setup/harness files, and test files for high-impact slowness traps (worker memory thrash, uncapped `vmForks`/`jsdom`, global `afterEach` `importActual`, all-collection `deleteMany`, heavy icon/route barrels, pure tests trapped in DB/DOM suites, sleeps, missing `userEvent` `delay: null`) and generates a deterministic stratified benchmark sample (up to 20 files).
+  - `test-optimize profile` parses Jest JSON, Vitest JSON, Playwright JSON, and JUnit XML timing reports with zero dependencies and computes wall clock, worker time, p50/p95/max file latency, Pareto concentration, and pass/fail/skip counts.
+  - `optimize` mode requires a persisted `.test-optimize/*-<area>-analyze.json` plan, enforces measured A/B sample proof, anti-flake repeat runs, strict test-count parity (`passed_after >= passed_before`, `skipped_after <= skipped_before`, `failed_after === 0`), and automatic rollback on regression or failure.
+  - Includes worked examples (`skills/test-optimize/examples.md`, `docs/test-optimize.md`) and unit + e2e verification (`packages/cli/src/test-optimize/*.test.mjs`, `scripts/e2e/test-optimize-workflow.mjs`).
+- **Forge slow-suite integration.** `forge analyze` now aggregates full Tier-3 `sessions/*/verify-runs.jsonl` durations into `verifyRuns` and prints a one-line `test-optimize analyze` hint whenever full runs reach 10+ minutes; documented in `skills/forge/references/test-strategy.md`.
+
+## 0.3.69 — 2026-12-06
+
+- **`debloat` LOC-reduction & simplification recommendations.**
+  - `debloat scan` now emits deterministic `simplification_candidates` (complex/deep-nested/long functions, duplicate clusters with saveable SLOC, oversized files, heavy direct deps) so `analyze` always surfaces concrete ways to write less, simpler code with identical features and behavior even when dead code is zero.
+  - Added `verbose_boilerplate` (`code`) and `verbose_non_parameterized_tests` (`tests`) action categories, plus `estimated_dep_loc_saved`, `complexity_impact`, and `behavior_guarantee` fields in the report schema/validator.
+  - `debloat render` adds a **Projected LOC Reduction & Simplification Impact** table right under the Scorecard and renders rewrite steps, complexity impact, and behavior-preservation guarantees per action.
+- **`debloat` skill discovery across harnesses.** Removed `disable-model-invocation: true` from `skills/debloat/SKILL.md` so natural-language invocation (`"Use the debloat skill to analyze code"`) works alongside `/debloat` in Claude Code, Antigravity, Cursor, Codex, and other harnesses.
+- **Windows `slots.mjs` rename retry.** Added `renameWithRetry` for transient `EPERM`/`EBUSY`/`EACCES` errors when a fast-path reader holds `slots.json` open during a concurrent slot write.
+
+## 0.3.68 — 2026-12-06
+
+- **`debloat` skill and CLI.** New standalone global skill (`skills/debloat/`) and zero-dependency `debloat` bin (`areas`, `scan`, `signals`, `new`, `render`, `export`, `install`) for analyzing and safely cleaning bloat in **either `tests` or `code`** (strictly mutually exclusive).
+  - Auto-discovers repository areas/modules and asks whether to run for **all areas** or **one area** when multiple exist.
+  - `analyze` computes deterministic Complexity Score (`0–100`, lower = simpler), Bloat Score (`0–100`, lower = leaner), and Lines of Code **without dependencies** and **with dependencies**, plus a persisted risk-tiered action plan under `.debloat/`.
+  - `clean` acts on the persisted analyze report under a strict zero-regression safety invariant: baseline verification before editing, tiered confirmation (Tier 3 `confirm_required` skipped unless explicitly approved), per-step verification with automatic rollback on failure, and a generated `before → after` delta report.
+  - Includes worked examples (`skills/debloat/examples.md`, `docs/debloat.md`) and unit + e2e verification (`packages/cli/src/debloat/*.test.mjs`, `scripts/e2e/debloat-workflow.mjs`).
+- **Antigravity harness support in `forgekit install`.** Added `antigravity` (`--antigravity`) to `AGENTS` with a directory symlink/junction at `~/.gemini/config/skills/<skill>` pointing at the canonical `~/.agents/skills/<skill>` copy, plus `--antigravity` parity in `forge init` and OpenSpec `--tools` filtering in `plan-engine.mjs`.
 - **Replay worktrees move next to the project.** They now live in a sibling folder
   `forge-replay-<project>/` (same drive, no dot folders in the path, removed after the
   run). Under `.forge/replay/` (0.3.67), Jest on Windows read `\.forge` in its testMatch

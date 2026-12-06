@@ -76,6 +76,10 @@ test('AGENTS has no selectable agents key; every harness shares ~/.agents/skills
     AGENTS.windsurf.vendorLink(home, 'forge'),
     path.join(home, '.codeium', 'windsurf', 'skills', 'forge'),
   );
+  assert.equal(
+    AGENTS.antigravity.vendorLink(home, 'forge'),
+    path.join(home, '.gemini', 'config', 'skills', 'forge'),
+  );
   assert.equal(AGENTS.cursor.vendorLink, undefined);
 });
 
@@ -91,8 +95,12 @@ test('AGENTS_SHARING_AGENTS_ROOT is the five native .agents ids, frozen', () => 
   assert.ok(Object.isFrozen(installApi.AGENTS_SHARING_AGENTS_ROOT));
 });
 
-test('AGENTS_WITH_VENDOR_LINK is claude and windsurf', () => {
-  assert.deepEqual([...installApi.AGENTS_WITH_VENDOR_LINK], ['claude', 'windsurf']);
+test('AGENTS_WITH_VENDOR_LINK is claude, windsurf, and antigravity', () => {
+  assert.deepEqual([...installApi.AGENTS_WITH_VENDOR_LINK], [
+    'claude',
+    'windsurf',
+    'antigravity',
+  ]);
 });
 
 test('parseArgs --shared throws naming --cursor and --codex', () => {
@@ -236,18 +244,28 @@ test('uninstallSkillsFromAgents removes installed dirs and the vendor symlink', 
   }
 });
 
-test('expanded environments resolve to the shared ~/.agents dest; claude/windsurf have vendorLink', () => {
+test('expanded environments resolve to the shared ~/.agents dest; claude/windsurf/antigravity have vendorLink', () => {
   const home = '/home/u';
   assert.ok(AGENT_IDS.includes('copilot'));
   assert.ok(AGENT_IDS.includes('windsurf'));
+  assert.ok(AGENT_IDS.includes('antigravity'));
+  assert.ok(SKILL_IDS.includes('debloat'));
   const shared = path.join(home, '.agents', 'skills', 'forge');
   assert.equal(AGENTS.copilot.skillDir(home, 'forge'), shared);
   assert.equal(AGENTS.windsurf.skillDir(home, 'forge'), shared);
   assert.equal(AGENTS.opencode.skillDir(home, 'forge'), shared);
+  assert.equal(AGENTS.antigravity.skillDir(home, 'forge'), shared);
   assert.equal(
     AGENTS.windsurf.vendorLink(home, 'forge'),
     path.join(home, '.codeium', 'windsurf', 'skills', 'forge'),
   );
+  assert.equal(
+    AGENTS.antigravity.vendorLink(home, 'forge'),
+    path.join(home, '.gemini', 'config', 'skills', 'forge'),
+  );
+  const opts = parseArgs(['debloat', '--antigravity']);
+  assert.deepEqual(opts.skills, ['debloat']);
+  assert.deepEqual(opts.agents, ['antigravity']);
 });
 
 test('reconcileInstall prunes deselected linked harness and keeps shared dest', () => {
@@ -713,4 +731,21 @@ test('npmInvocation runs node npm-cli.js on Windows instead of npm.cmd', () => {
 
 test('runningFromMonorepo is true in this checkout', () => {
   assert.equal(runningFromMonorepo(), true);
+});
+
+test('test-optimize skill is registered and installs cleanly across harnesses', () => {
+  assert.ok(SKILL_IDS.includes('test-optimize'));
+  const opts = parseArgs(['--skill', 'test-optimize', '--claude', '--antigravity']);
+  assert.deepEqual(opts.skills, ['test-optimize']);
+  assert.deepEqual(opts.agents, ['claude', 'antigravity']);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forgekit-test-optimize-'));
+  try {
+    const res = installSkillsToAgents(['test-optimize'], ['claude', 'antigravity'], { home });
+    assert.equal(res.every((r) => r.status === 'installed'), true);
+    assertVendorLink(home, 'claude', 'test-optimize');
+    assertVendorLink(home, 'antigravity', 'test-optimize');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

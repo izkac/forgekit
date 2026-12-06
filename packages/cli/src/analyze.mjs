@@ -104,6 +104,42 @@ function sinceMs(since) {
  * @param {{ cwd?: string, limit?: number, since?: string }} [options]
  * @returns {Record<string, any>}
  */
+export const SLOW_VERIFY_RUN_MS = 10 * 60 * 1000;
+
+/**
+ * Read `verify-runs.jsonl` for one session and return numeric `durationMs`
+ * entries from full tier-3 runs. Missing or corrupt files yield `[]`.
+ * @param {string} forgeDir
+ * @param {string} sessionId
+ * @returns {number[]}
+ */
+function readFullVerifyDurations(forgeDir, sessionId) {
+  if (!sessionId) return [];
+  const p = path.join(forgeDir, 'sessions', sessionId, 'verify-runs.jsonl');
+  if (!fs.existsSync(p)) return [];
+  const durations = [];
+  for (const row of readLedger(p)) {
+    if (
+      row &&
+      (row.scope === 'full' || row.scope === undefined) &&
+      typeof row.durationMs === 'number' &&
+      Number.isFinite(row.durationMs) &&
+      row.durationMs >= 0
+    ) {
+      durations.push(row.durationMs);
+    }
+  }
+  return durations;
+}
+
+/** @param {number[]} values */
+function medianOf(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
 export function buildAnalysis(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const forgeDir = path.join(opts.cwd ?? process.cwd(), '.forge');
@@ -146,6 +182,8 @@ export function buildAnalysis(options = {}) {
   let specChurnSessions = 0;
   let assumptionsSum = 0;
   let assumptionsSessions = 0;
+  /** @type {number[]} */
+  const fullVerifyDurations = [];
 
   for (const entry of digests) {
     const card = cards.get(entry.sessionId) ?? null;
@@ -155,6 +193,7 @@ export function buildAnalysis(options = {}) {
     else if (compact?.available === false) collectionFailed += 1;
     else predatesTelemetry += 1;
     const doc = readSessionDoc(forgeDir, entry.sessionId);
+    fullVerifyDurations.push(...readFullVerifyDurations(forgeDir, entry.sessionId));
     const grade = entry.grade ?? card?.grade ?? null;
 
     if (hasMetrics) {
@@ -382,6 +421,13 @@ export function buildAnalysis(options = {}) {
       ...dispatches,
       skipRate: dispatches.total > 0 ? dispatches.skipped / dispatches.total : 0,
     },
+    verifyRuns: {
+      fullCount: fullVerifyDurations.length,
+      medianDurationMs: medianOf(fullVerifyDurations),
+      maxDurationMs: fullVerifyDurations.length > 0 ? Math.max(...fullVerifyDurations) : null,
+      slowRuns: fullVerifyDurations.filter((ms) => ms >= SLOW_VERIFY_RUN_MS).length,
+      slowThresholdMs: SLOW_VERIFY_RUN_MS,
+    },
     grades,
   };
 }
@@ -557,6 +603,16 @@ export function formatAnalysis(analysis) {
   } else {
     out.push(
       'Model policy: no dispatches recorded. Wire the PreToolUse hook (forge init) to measure them.',
+    );
+  }
+
+  const vr = a.verifyRuns ?? {};
+  if (num(vr.slowRuns) > 0 && typeof vr.maxDurationMs === 'number') {
+    const maxMin = (vr.maxDurationMs / 60000).toFixed(1);
+    const medMin = typeof vr.medianDurationMs === 'number' ? (vr.medianDurationMs / 60000).toFixed(1) : '—';
+    out.push(
+      `Tier-3 verify runs: max ${maxMin}m (median ${medMin}m across ${big(vr.fullCount)} full run(s)) — ` +
+        'consider running `test-optimize analyze` to speed up the suite.',
     );
   }
 
