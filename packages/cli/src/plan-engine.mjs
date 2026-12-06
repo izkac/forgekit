@@ -249,16 +249,21 @@ export function checkOpenSpecCliQuick(runCommand) {
 
 /**
  * Map forgekit environment ids → OpenSpec tool ids (mostly identity).
- * @type {Record<string, string>}
+ * Entries mapped to `null` are skipped when passing `--tools` to `openspec init`.
+ * @type {Record<string, string | null>}
  */
-const OPENSPEC_TOOL_ID = { copilot: 'github-copilot' };
+const OPENSPEC_TOOL_ID = { copilot: 'github-copilot', antigravity: null };
 
 /**
  * @param {string[]} agentIds forgekit environment ids
  * @returns {string[]} OpenSpec tool ids
  */
 export function toOpenSpecToolIds(agentIds) {
-  return agentIds.map((id) => OPENSPEC_TOOL_ID[id] ?? id);
+  return /** @type {string[]} */ (
+    agentIds
+      .map((id) => (id in OPENSPEC_TOOL_ID ? OPENSPEC_TOOL_ID[id] : id))
+      .filter(Boolean)
+  );
 }
 
 /**

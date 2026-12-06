@@ -20,8 +20,22 @@ import { DEFAULT_SPECS_DIR, writeProjectPlanConfig } from './plan-engine.mjs';
 import { DEFAULT_ADR_DIR, decisionsDocFor, disableProjectAdr, writeProjectAdrConfig } from './adr.mjs';
 
 test('init parseArgs accepts the expanded environment shorthands', () => {
-  const opts = parseArgs(['--cursor', '--copilot', '--gemini', '--windsurf', '--opencode']);
-  assert.deepEqual(opts.agents, ['cursor', 'copilot', 'gemini', 'windsurf', 'opencode']);
+  const opts = parseArgs([
+    '--cursor',
+    '--copilot',
+    '--gemini',
+    '--windsurf',
+    '--opencode',
+    '--antigravity',
+  ]);
+  assert.deepEqual(opts.agents, [
+    'cursor',
+    'copilot',
+    'gemini',
+    'windsurf',
+    'opencode',
+    'antigravity',
+  ]);
 });
 
 test('rememberedAgents unions install config, installed skills, and project wiring', () => {

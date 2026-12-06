@@ -192,9 +192,18 @@ test('setupOpenSpec runs install + init via injected runner', () => {
   }
 });
 
-test('toOpenSpecToolIds maps copilot → github-copilot, else identity', () => {
+test('toOpenSpecToolIds maps copilot → github-copilot, omits antigravity, else identity', () => {
   assert.deepEqual(
-    toOpenSpecToolIds(['claude', 'cursor', 'codex', 'opencode', 'copilot', 'gemini', 'windsurf']),
+    toOpenSpecToolIds([
+      'claude',
+      'cursor',
+      'codex',
+      'opencode',
+      'copilot',
+      'gemini',
+      'windsurf',
+      'antigravity',
+    ]),
     ['claude', 'cursor', 'codex', 'opencode', 'github-copilot', 'gemini', 'windsurf'],
   );
 });

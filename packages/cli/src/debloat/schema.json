@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://forgekit.dev/schemas/debloat-report.schema.json",
+  "title": "Debloat Report",
+  "type": "object",
+  "required": [
+    "report_id",
+    "mode",
+    "target",
+    "created_at",
+    "scope",
+    "metrics",
+    "summary",
+    "actions"
+  ],
+  "properties": {
+    "report_id": { "type": "string", "minLength": 1 },
+    "mode": { "type": "string", "enum": ["analyze", "clean"] },
+    "target": { "type": "string", "enum": ["tests", "code"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "parent_report": { "type": "string", "minLength": 1 },
+    "scope": {
+      "type": "object",
+      "required": ["area"],
+      "properties": {
+        "area": { "type": "string", "minLength": 1 },
+        "area_label": { "type": "string" },
+        "head_sha": { "type": "string" }
+      }
+    },
+    "metrics": { "$ref": "#/$defs/metrics" },
+    "before_metrics": { "$ref": "#/$defs/metrics" },
+    "delta": {
+      "type": "object",
+      "properties": {
+        "sloc_without_dependencies_delta": { "type": "number" },
+        "sloc_with_dependencies_delta": { "type": ["number", "null"] },
+        "files_delta": { "type": "number" },
+        "complexity_score_delta": { "type": "number" },
+        "bloat_score_delta": { "type": "number" }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "headline": { "type": "string" },
+        "top_findings": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/action" }
+    },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "baseline": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/verificationEntry" }
+        },
+        "post_clean": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/verificationEntry" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "metrics": {
+      "type": "object",
+      "required": ["loc", "complexity", "bloat"],
+      "properties": {
+        "loc": {
+          "type": "object",
+          "required": ["without_dependencies", "with_dependencies"],
+          "properties": {
+            "without_dependencies": {
+              "type": "object",
+              "required": ["sloc"],
+              "properties": {
+                "sloc": { "type": "number", "minimum": 0 },
+                "total_lines": { "type": "number", "minimum": 0 },
+                "comments": { "type": "number", "minimum": 0 },
+                "blank": { "type": "number", "minimum": 0 },
+                "files": { "type": "number", "minimum": 0 }
+              }
+            },
+            "with_dependencies": {
+              "type": "object",
+              "required": ["sloc"],
+              "properties": {
+                "sloc": { "type": ["number", "null"], "minimum": 0 },
+                "dependencies_sloc": { "type": ["number", "null"], "minimum": 0 },
+                "status": { "type": "string", "enum": ["measured", "partial", "unavailable"] }
+              }
+            }
+          }
+        },
+        "complexity": {
+          "type": "object",
+          "required": ["score", "band"],
+          "properties": {
+            "score": { "type": "number", "minimum": 0, "maximum": 100 },
+            "band": { "type": "string", "enum": ["low", "moderate", "high", "critical"] }
+          }
+        },
+        "bloat": {
+          "type": "object",
+          "required": ["score", "band"],
+          "properties": {
+            "score": { "type": "number", "minimum": 0, "maximum": 100 },
+            "band": { "type": "string", "enum": ["low", "moderate", "high", "critical"] }
+          }
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "id",
+        "category",
+        "priority",
+        "risk_tier",
+        "status",
+        "title",
+        "locations",
+        "evidence",
+        "proposed_change"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^A-[0-9]{3}$" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "dead_code",
+            "unused_export",
+            "unused_file",
+            "unused_dependency",
+            "heavy_dependency",
+            "obsolete_shim_or_flag",
+            "duplication",
+            "over_abstraction",
+            "complexity_hotspot",
+            "oversized_module",
+            "verbose_boilerplate",
+            "redundant_test_layer",
+            "duplicate_test_setup",
+            "stale_or_skipped_test",
+            "low_signal_or_flaky_test",
+            "orphaned_mock_server",
+            "orphaned_perf_or_load_harness",
+            "bloated_fixture_or_snapshot",
+            "unused_test_helper_or_config",
+            "unused_test_dependency",
+            "over_mocked_or_fragile_test",
+            "verbose_non_parameterized_tests"
+          ]
+        },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "risk_tier": { "type": "string", "enum": ["safe", "refactor", "confirm_required"] },
+        "status": {
+          "type": "string",
+          "enum": ["planned", "approved", "applied", "skipped", "deferred", "reverted"]
+        },
+        "title": { "type": "string", "minLength": 1 },
+        "locations": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "estimated_loc_saved": { "type": "number", "minimum": 0 },
+        "estimated_dep_loc_saved": { "type": "number", "minimum": 0 },
+        "complexity_impact": { "type": "string", "minLength": 1 },
+        "behavior_guarantee": { "type": "string", "minLength": 1 },
+        "evidence": { "type": "string", "minLength": 1 },
+        "proposed_change": { "type": "string", "minLength": 1 },
+        "verification_hint": { "type": "string" },
+        "outcome_note": { "type": "string" }
+      }
+    },
+    "verificationEntry": {
+      "type": "object",
+      "required": ["command", "status"],
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "enum": ["pass", "fail", "skipped"] },
+        "summary": { "type": "string" }
+      }
+    }
+  }
+}

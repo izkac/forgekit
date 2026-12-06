@@ -30,7 +30,7 @@ Usage:
   forgekit <command> [args...]
 
 Commands:
-  install                 Install skills into ~/.agents/skills/ (Claude/Windsurf: symlink from vendor path)
+  install                 Install skills into ~/.agents/skills/ (Claude/Windsurf/Antigravity: symlink from vendor path)
   list                    Show installed / missing / outdated (unique dest + harness aliases)
   update                  Refresh outdated skills; npm i -g a newer @izkac/forgekit if published
   uninstall               Remove installed skill directories
@@ -50,9 +50,11 @@ Day-to-day skill CLIs (same package):
 
   forge …                 Forge workflow sessions
   review …                Thorough code review pipeline
+  debloat …               Analyze and safely clean code or test bloat
 
   forge install …         Alias → forgekit install --skills forge …
   review install …        Alias → forgekit install --skills thorough-code-review …
+  debloat install …       Alias → forgekit install --skills debloat …
 
 Global:
   forgekit --help

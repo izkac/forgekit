@@ -37,15 +37,32 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, ['--test', ...files], {
+// One temp dir per run: tests' mkdtemp fixtures (git repos, replay worktrees) land in it and
+// go with it. Most fixtures never clean up; on a busy day they left hundreds of dirs in %TEMP%.
+// ponytail: a killed run still leaves this one dir behind.
+const runTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'forgekit-test-run-'));
+
+const concurrency = process.env.FORGEKIT_TEST_CONCURRENCY;
+const testArgs = [
+  '--test',
+  ...(concurrency ? [`--test-concurrency=${concurrency}`] : []),
+  ...files,
+];
+
+const result = spawnSync(process.execPath, testArgs, {
   cwd: cliRoot,
   stdio: 'inherit',
   env: {
     ...process.env,
+    TMPDIR: runTmp,
+    TEMP: runTmp,
+    TMP: runTmp,
     // Keep saveSession's fleet-registry mirroring away from ~/.forgekit
     // when tests exercise session saves with scratch projects.
     // `<tmp>/sessions`, so the gate-fires log beside it stays in this run's dir.
-    FORGEKIT_FLEET_DIR: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'forgekit-test-fleet-')), 'sessions'),
+    FORGEKIT_FLEET_DIR: path.join(runTmp, 'sessions'),
   },
 });
+// rmSync unlinks junctions without following them, so linked node_modules targets are safe.
+fs.rmSync(runTmp, { recursive: true, force: true, maxRetries: 5 });
 process.exit(result.status ?? 1);
