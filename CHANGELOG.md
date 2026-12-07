@@ -9,6 +9,10 @@
   `~/.agents/skills/forge/`. Run `forge init` (rules) and `forge overlay` (OpenSpec skills)
   in a project to pick up the fix.
 
+## 0.3.72 — 2026-12-06
+
+- **npm package README & search metadata.** Rewrote `packages/cli/README.md` (shown on npmjs.com) to document all 5 CLIs (`forgekit`, `forge`, `review`, `debloat`, `test-optimize`), all 7 skills, all 8 supported agent harnesses (including Antigravity), polyglot Rust/Go/Python/JS support, and doc links, and expanded `packages/cli/package.json` `keywords` for npm search discoverability.
+
 ## 0.3.71 — 2026-12-06
 
 - **Polyglot core (Layer 1) for `debloat` & `test-optimize`.**

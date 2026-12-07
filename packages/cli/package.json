@@ -1,6 +1,6 @@
 {
   "name": "@izkac/forgekit",
-  "version": "0.3.71",
+  "version": "0.3.72",
   "description": "Forgekit CLIs — forgekit (install), forge (workflow), review (code review), debloat (code/test bloat), test-optimize (test speed)",
   "type": "module",
   "bin": {
@@ -39,11 +39,26 @@
   },
   "keywords": [
     "forge",
+    "forgekit",
     "openspec",
     "agent-skills",
-    "cursor",
+    "ai-agents",
     "claude",
-    "codex"
+    "claude-code",
+    "cursor",
+    "codex",
+    "copilot",
+    "windsurf",
+    "antigravity",
+    "code-review",
+    "debloat",
+    "code-complexity",
+    "test-optimize",
+    "test-performance",
+    "rust",
+    "vitest",
+    "jest",
+    "adr"
   ],
   "license": "MIT",
   "dependencies": {
