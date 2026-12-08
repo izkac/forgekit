@@ -24,6 +24,10 @@
       },
       "brainstorm": {
         "depth": "full"
+      },
+      "quality": {
+        "measure": true,
+        "cleanup": "auto"
       }
     },
     "standard": {
@@ -41,6 +45,10 @@
       },
       "brainstorm": {
         "depth": "full"
+      },
+      "quality": {
+        "measure": true,
+        "cleanup": "auto"
       }
     },
     "brisk": {
@@ -58,6 +66,10 @@
       },
       "brainstorm": {
         "depth": "short"
+      },
+      "quality": {
+        "measure": true,
+        "cleanup": "report-only"
       }
     },
     "lite": {
@@ -75,6 +87,10 @@
       },
       "brainstorm": {
         "depth": "minimal"
+      },
+      "quality": {
+        "measure": true,
+        "cleanup": "report-only"
       }
     }
   }

@@ -114,5 +114,7 @@ Session already at `phase: skipped`. No finish steps.
 
 ## Hand-off
 
+Include a 3–5 line change-size and complexity headline from `forge quality summary` / `scorecard.md` (net added/deleted SLOC split by prod and tests, delta cyclomatic, duplication, and total cleanup SLOC saved) so the operator sees the exact footprint without opening artifacts.
+
 Leave implementation files staged/unstaged per user preference. Never commit unless
 explicitly asked (project git policy).

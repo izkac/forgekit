@@ -1,0 +1,11 @@
+{
+  "change": "group-quality-gate",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "group-quality-gate-loop",
+      "cmd": "node scripts/e2e/group-quality-gate.mjs",
+      "expect": "PASS: group-quality-gate"
+    }
+  ]
+}

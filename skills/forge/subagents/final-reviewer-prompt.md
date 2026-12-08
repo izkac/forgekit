@@ -32,6 +32,10 @@ re-run), read the red full run's stamped tail in `verify-runs.jsonl` and confirm
 `failed-only` command named exactly the files that failed there. A failing file
 the re-run skipped is a finding. Do not run the suite yourself.
 
+## Quality summary (machine-measured — do not re-run)
+
+{QUALITY_SUMMARY}   <!-- coordinator: paste `forge quality summary` output (or `quality: off|unavailable`). Shows whole-change net SLOC, complexity deltas, duplication, per-group cleanup savings, and waivers. -->
+
 ## Scope and mode
 
 Session diff range: {DIFF_RANGE}   <!-- REQUIRED. `forge checkpoint --range` (no `--last`) → the whole session from `session.baseCommit`. No checkpoints: `git diff` against that base + the untracked files in `git status`. The precheck above lists the changed files. -->

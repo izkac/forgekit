@@ -175,6 +175,15 @@ On every value: a **docs-only group** (every task carries a valid docs-only `--n
 - `short` — cap at ~2 rounds; remaining open branches fold into recommended-answer entries in the design's Assumptions section.
 - `minimal` — at most one intent-confirming round; unasked branches become Assumptions.
 
+### `quality.measure` / `quality.cleanup`
+
+See [quality.md](./quality.md). Measurement (`quality.measure: true`) runs on every pace; cleanup scales by pace:
+
+- `thorough` / `standard` → `quality.cleanup: auto` (conditional fallback cleaner eligible when `git.checkpoint` is on and group is not high-risk)
+- `brisk` / `lite` → `quality.cleanup: report-only` (measurement + report only; no extra cleaner dispatch)
+
+Override locally with `forge prefs -- --set quality.cleanup=off|report-only|auto`. Project `.forge/config.json` → `"quality": { "enabled": false }` is a hard project kill switch that local preferences cannot re-enable.
+
 ## Unchanged (all paces)
 
 - Tier 1 TDD + tier 2 `test-evidence.md` for behavior changes.

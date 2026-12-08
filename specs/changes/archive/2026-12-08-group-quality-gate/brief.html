@@ -1,0 +1,120 @@
+<!-- forge-brief-specs-hash:f69316b0a4392a6b -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Operator Brief — Pre-Review Group Quality Gate</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
+      color: #18181b;
+      background: #ffffff;
+      max-width: 48rem;
+      margin: 2.5rem auto;
+      padding: 0 1.25rem;
+    }
+    h1 { font-size: 1.7rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #e4e4e7; padding-bottom: 0.25rem; }
+    .subtitle { color: #52525b; margin-top: 0; font-size: 0.95rem; }
+    code { background: #f4f4f5; padding: 0.12rem 0.32rem; border-radius: 4px; font-size: 0.9em; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.92rem; }
+    th, td { text-align: left; border-bottom: 1px solid #e4e4e7; padding: 0.5rem 0.6rem; vertical-align: top; }
+    th { font-weight: 600; color: #3f3f46; }
+    pre.mermaid { background: #fafafa; border: 1px solid #e4e4e7; border-radius: 6px; padding: 1rem; overflow-x: auto; }
+    ul { padding-left: 1.3rem; }
+    li { margin: 0.35rem 0; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true, theme: 'neutral' });</script>
+</head>
+<body>
+  <h1>Pre-Review Group Quality Gate</h1>
+  <p class="subtitle">Operator brief · change <code>group-quality-gate</code></p>
+
+  <h2>TL;DR</h2>
+  <p>
+    Every Forge task group will automatically get a fast, deterministic size, complexity, duplication, and bloat check
+    <strong>before</strong> code review — and every finished session will roll up exact numbers on how much code was added,
+    how complex it is, and how much bloat was cleaned up. Obvious mechanical issues are fixed first (by the implementer
+    during refactor, with a single bounded fallback cleaner only if items remain), so reviewers spend their time on real
+    correctness and design judgment instead of noisy cleanup.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><strong>Clear change-size numbers at every group and at the end of a change:</strong> exact added, deleted, and net source lines split by production code, tests, docs, and config — shown in the finish summary, scorecard, and durable session history.</li>
+    <li><strong>Delta-only complexity tracking:</strong> reports only new or worsened functions and files that crossed complexity or size thresholds in this group, without blaming you for pre-existing legacy files.</li>
+    <li><strong>Bloat and duplication caught before review:</strong> flags copy-pasted blocks (both inside the diff and against existing sibling code), dead new private helpers, leftover debug prints, unregistered TODOs, and new test hygiene issues.</li>
+    <li><strong>Cleaner reviews, fewer wasted rejection rounds:</strong> reviewers receive a machine-measured quality report alongside the diff, so they judge subtle abstractions and skipped items instead of re-deriving metrics.</li>
+    <li><strong>On by default, easy to turn off:</strong> runs automatically with zero setup, scales cleanup by pace, and can be disabled per project, per checkout, per session, or waived per group with a recorded reason.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Measurement is always deterministic and runs locally in Node (reusing the existing <code>debloat</code> scanner over just
+    the changed lines — zero model tokens). Findings split into <strong>act</strong> (clear mechanical fixes) and
+    <strong>note</strong> (design judgment left to the reviewer). First, the implementer self-checks its working tree before
+    finishing. At group close, Forge writes the group quality report; if actionable items still remain and cleanup is allowed,
+    one bounded cleaner pass fixes them inside the group's diff, re-runs group tests (reverting automatically if tests go red),
+    and records the before-and-after savings before the reviewer reads the group.
+  </p>
+
+  <pre class="mermaid">
+flowchart LR
+  Impl["Implementer<br/>(TDD + self-check)"] --> Assess["forge quality assess<br/>(deterministic diff scan)"]
+  Assess -->|"clean / note / small /<br/>docs-only / high-risk"| Close["forge group close<br/>(process gate)"]
+  Assess -->|"act items remain &<br/>cleanup auto"| Clean["1 bounded cleanup pass<br/>(group diff only)"]
+  Clean --> Tests["Re-run group tests"]
+  Tests -->|"green"| Reassess["Re-assess<br/>(before → after delta)"] --> Close
+  Tests -->|"red"| Revert["Revert cleanup<br/>(report to reviewer)"] --> Close
+  Close --> Review["Group reviewer<br/>(reads diff + quality report)"]
+  Review --> Rollup["Session end rollup<br/>(scorecard + finish summary)"]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li><strong>New CLI command:</strong> <code>forge quality</code> (<code>--worktree</code>, <code>assess --group</code>, <code>assess --session</code>, <code>summary</code>, and <code>--range</code>) for inspecting any group or branch diff on demand.</li>
+    <li><strong>Finish summary and scorecard:</strong> finished sessions display a short size/complexity/cleanup headline and save an informational quality section in the scorecard (no points deducted and no score caps in v1).</li>
+    <li><strong>Group close gate:</strong> closing a behavior group checks that a fresh quality report exists, actionable items have a recorded disposition, and any applied cleanup was re-proven by green group tests.</li>
+    <li><strong>Controls to turn it off or down:</strong>
+      <table>
+        <thead>
+          <tr><th>Scope</th><th>How</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Whole project (hard off-switch)</td><td>Set <code>"quality": { "enabled": false }</code> in <code>.forge/config.json</code></td></tr>
+          <tr><td>Your local checkout</td><td><code>forge prefs -- --set quality.cleanup=report-only</code> (or <code>off</code>)</td></tr>
+          <tr><td>Single session</td><td><code>forge prefs --session-set ...</code> / session override</td></tr>
+          <tr><td>Single group</td><td><code>forge group close --group &lt;name&gt; --quality-waived "&lt;reason&gt;"</code></td></tr>
+        </tbody>
+      </table>
+    </li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li><strong>Approximate regex metrics:</strong> complexity and dead-code hints are language-agnostic heuristics, so occasional false positives are expected. Keeping thresholds advisory and logging gate fires lets us tune them from real data before hardening anything.</li>
+    <li><strong>Checkpoints off:</strong> when a project leaves git checkpoints disabled, automatic rollback via <code>git restore</code> isn't separated from uncommitted edits — so the separate fallback cleaner defaults to report-only (the implementer's own refactor self-check still runs).</li>
+    <li><strong>High-risk groups:</strong> sensitive groups (such as billing, authentication, or migrations) skip automatic fallback cleanup and stay report-only so the stronger reviewer makes every call.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>No 0–100 quality grade per group and no scorecard point deductions or caps in v1.</li>
+    <li>No new parser dependencies, no automatic package installs, and no replacement for project linters or typecheckers.</li>
+    <li>No fixing pre-existing legacy code outside the current group's diff (pre-existing hotspots are logged as findings for a manual <code>/debloat</code> pass).</li>
+    <li>No multi-round cleanup loops — at most one fallback cleanup pass per group.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li><strong>1. Diff-scoped quality engine (4 tasks):</strong> diff range &amp; SLOC accounting, delta complexity &amp; bloat/note detectors, <code>forge quality</code> CLI + reports, and historical corpus check.</li>
+    <li><strong>2. End-of-change rollup &amp; reviewer visibility (3 tasks):</strong> scorecard &amp; durable digest rollup, review precheck summary, and implementer/reviewer/finish prompt updates.</li>
+    <li><strong>3. Config, pace knobs &amp; group-close gate (4 tasks):</strong> project/pace config with kill switch, pre-commit process gate &amp; gate-fire telemetry, status display, and fallback cleaner prompt + workflow docs.</li>
+    <li><strong>4. Product-loop E2E acceptance (1 task):</strong> scratch-repo end-to-end test proving measurement, refusals, waivers, cleanup delta, kill switch, and session rollup.</li>
+  </ul>
+</body>
+</html>

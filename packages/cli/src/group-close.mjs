@@ -28,19 +28,24 @@
  * functions (`reviewTargetFor`, `collectPrecheck`) in-process.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 import { pendingEntries, reviewTargetFor } from './checkpoint.mjs';
 import { loadProjectConfig } from './config.mjs';
-import { loadSession, REPO_ROOT, resolveSessionOrExit } from './lib.mjs';
+import { recordGateFire } from './gate-fires.mjs';
+import { loadSession, readJson, REPO_ROOT, resolveSessionOrExit } from './lib.mjs';
+import { resolveQualityConfig } from './quality-config.mjs';
+import { assessGroup, currentGroupDiffHash, renderGroupQualityOneLiner } from './quality-report.mjs';
 import { collectPrecheck } from './review-precheck.mjs';
 import { isReviewUnit } from './review-label.mjs';
 import { readStamps } from './review-stamp.mjs';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
-const USAGE = 'Usage: forge group close --group <name> [--tasks <ids>] [--session <id>]\n';
+const USAGE =
+  'Usage: forge group close --group <name> [--tasks <ids>] [--quality-waived "<reason>"] [--session <id>]\n';
 
 /** Phases where the product-loop gates must already be green (see review-precheck-cli.mjs). */
 const TAIL_PHASES = ['verify', 'review', 'finish', 'done'];
@@ -98,24 +103,158 @@ function whyFailed(r) {
 }
 
 /**
+ * Check whether `verify-runs.jsonl` holds a green `--scope group` stamp at or after `sinceIso`.
+ * @param {string} sessionDir
+ * @param {string} sinceIso
+ * @returns {boolean}
+ */
+function hasNewerGreenGroupStamp(sessionDir, sinceIso) {
+  const file = path.join(sessionDir, 'verify-runs.jsonl');
+  if (!fs.existsSync(file)) return false;
+  const floor = Date.parse(sinceIso);
+  if (Number.isNaN(floor)) return false;
+  const text = fs.readFileSync(file, 'utf8');
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line);
+      if (row?.scope !== 'group' || row?.ok !== true || row?.exit !== 0) continue;
+      const ts = Date.parse(row.startedAt ?? row.at ?? '');
+      if (!Number.isNaN(ts) && ts >= floor) return true;
+    } catch {
+      /* ignore corrupt line */
+    }
+  }
+  return false;
+}
+
+/**
+ * Determine whether this group has at least one behavior-change task.
+ * @param {ReturnType<typeof collectPrecheck>} pre
+ * @param {string | undefined} tasksArg
+ * @param {string} qualityJsonPath
+ */
+function groupNeedsQualityGate(pre, tasksArg, qualityJsonPath) {
+  const rows = Array.isArray(pre?.tasks) ? pre.tasks : [];
+  if (rows.length === 0) return fs.existsSync(qualityJsonPath);
+  if (tasksArg) {
+    const ids = tasksArg.split(',').map((s) => s.trim()).filter(Boolean);
+    const matched = ids.map((id) => rows.find((r) => r.task === id || r.task.startsWith(`${id}-`))).filter(Boolean);
+    if (matched.length > 0 && matched.every((r) => r.evidence === 'no-tdd')) return false;
+    return matched.length > 0 || rows.some((r) => r.evidence !== 'no-tdd');
+  }
+  return rows.some((r) => r.evidence !== 'no-tdd');
+}
+
+/**
+ * Enforce the pre-commit quality process gate (hard on process, advisory on thresholds).
+ * @param {{
+ *   cwd: string,
+ *   sessionDir: string,
+ *   session: Record<string, any>,
+ *   group: string,
+ *   tasks?: string,
+ *   pre: ReturnType<typeof collectPrecheck>,
+ *   qualityWaived?: string | null,
+ * }} args
+ * @returns {{ ok: true, line: string } | { ok: false, detail: string }}
+ */
+function qualityStep({ cwd, sessionDir, session, group, tasks, pre, qualityWaived }) {
+  const forgeDir = path.resolve(sessionDir, '..', '..');
+  const qcfg = resolveQualityConfig({ cwd, forgeDir, session });
+  if (!qcfg.enabled) {
+    return { ok: true, line: 'disabled (quality.enabled is false)' };
+  }
+
+  const qPath = path.join(sessionDir, 'tasks', group, 'quality.json');
+  if (!groupNeedsQualityGate(pre, tasks, qPath)) {
+    return { ok: true, line: 'skipped (docs-only / no behavior tasks)' };
+  }
+
+  if (qualityWaived) {
+    const { report } = assessGroup({
+      cwd,
+      sessionDir,
+      session,
+      group,
+      tasks,
+      thresholds: qcfg.thresholds,
+      exclude: qcfg.exclude,
+      disposition: { status: 'waived', reason: qualityWaived, waivedAt: new Date().toISOString() },
+    });
+    return { ok: true, line: `${renderGroupQualityOneLiner(report)} (waived: ${qualityWaived})` };
+  }
+
+  if (!fs.existsSync(qPath)) {
+    return {
+      ok: false,
+      detail: `missing quality report at tasks/${group}/quality.json — run \`forge quality assess --group ${group} --session ${session.id}\` (or pass --quality-waived "<reason>")`,
+    };
+  }
+
+  let report;
+  try {
+    report = readJson(qPath);
+  } catch (err) {
+    return {
+      ok: false,
+      detail: `unreadable quality.json (${err instanceof Error ? err.message : err}) — re-run \`forge quality assess --group ${group} --session ${session.id}\``,
+    };
+  }
+
+  if (report?.available === false) {
+    return { ok: true, line: renderGroupQualityOneLiner(report) };
+  }
+
+  const currentHash = currentGroupDiffHash({ cwd, sessionDir, session, group, exclude: qcfg.exclude });
+  if (currentHash && report.diffHash && currentHash !== report.diffHash) {
+    return {
+      ok: false,
+      detail: `tasks/${group}/quality.json is stale (diff changed since assessment) — re-run \`forge quality assess --group ${group} --session ${session.id}\``,
+    };
+  }
+
+  const active = report.after ?? report;
+  const disp = report.disposition?.status ?? null;
+  const validDispositions = new Set(['applied', 'reverted', 'report-only', 'none-needed', 'waived']);
+  if (active?.verdict === 'act' && !validDispositions.has(disp)) {
+    return {
+      ok: false,
+      detail: `quality report has unaddressed actionable items (${(active.items ?? []).filter((i) => i.bucket === 'act').length} act) — clean and re-assess, stamp --disposition report-only|reverted, or pass --quality-waived "<reason>"`,
+    };
+  }
+
+  if (disp === 'applied' && report.disposition?.appliedAt) {
+    if (!hasNewerGreenGroupStamp(sessionDir, report.disposition.appliedAt)) {
+      return {
+        ok: false,
+        detail: `cleanup was applied at ${report.disposition.appliedAt} with no newer green group-tier test stamp — run \`forge evidence --tier3 --scope group --session ${session.id} -- <test cmd>\``,
+      };
+    }
+  }
+
+  return { ok: true, line: renderGroupQualityOneLiner(report) };
+}
+
+/**
  * Close a group. Never throws and never exits: the CLI wrapper prints.
  *
- * @param {{ cwd?: string, sessionId: string, group: string, tasks?: string }} opts
+ * @param {{ cwd?: string, sessionId: string, group: string, tasks?: string, qualityWaived?: string | null }} opts
  * @returns {{ ok: true, block: Record<string, string> } |
- *   { ok: false, step: 'checkpoint' | 'range' | 'precheck' | 'label', detail: string }}
+ *   { ok: false, step: 'checkpoint' | 'range' | 'precheck' | 'label' | 'quality', detail: string }}
  */
 export function closeGroup(opts) {
   const cwd = opts.cwd ?? REPO_ROOT;
   const { sessionId, group } = opts;
   /** @type {Record<string, string>} */
   const block = {};
-  /** @param {'checkpoint' | 'range' | 'precheck' | 'label'} step @param {string} detail */
+  /** @param {'checkpoint' | 'range' | 'precheck' | 'label' | 'quality'} step @param {string} detail */
   const fail = (step, detail) => ({ ok: /** @type {const} */ (false), step, detail });
 
   // --- 0. the cheap checks, BEFORE anything is committed ---
   // A commit is not undone by a later failure, and a retry's range would then
-  // start after it. So the inputs that can only fail the label or precheck step
-  // are judged first: a name the label cannot carry, and a precheck that stops.
+  // start after it. So the inputs that can only fail the label, precheck, or
+  // quality step are judged first.
   if (!isReviewUnit(group)) {
     return fail(
       'label',
@@ -125,6 +264,21 @@ export function closeGroup(opts) {
   const first = loadSession(sessionId);
   const early = precheckStep(cwd, first.dir, first.session);
   if (!early.ok) return fail('precheck', early.detail);
+
+  const qCheck = qualityStep({
+    cwd,
+    sessionDir: first.dir,
+    session: first.session,
+    group,
+    tasks: opts.tasks,
+    pre: early.pre,
+    qualityWaived: opts.qualityWaived ?? null,
+  });
+  if (!qCheck.ok) {
+    recordGateFire('group-quality', { sessionId, cwd, detail: qCheck.detail });
+    return fail('quality', qCheck.detail);
+  }
+  block.quality = qCheck.line;
 
   // A retry: the last checkpoint already carries this group's name (an earlier
   // run committed it, then a later step or a reviewer sent it back). Its work is
@@ -233,6 +387,7 @@ function precheckStep(cwd, sessionDir, session) {
 /** @param {Record<string, string>} block */
 function renderBlock(block) {
   const lines = [
+    ...(block.quality ? [`quality:      ${block.quality}`] : []),
     `checkpoint:   ${block.checkpoint}`,
     `reviewTarget: ${block.reviewTarget}`,
     `precheck:     ${block.precheck}`,
@@ -253,17 +408,22 @@ function runCli() {
     process.stderr.write(`${USAGE}`);
     process.exit(1);
   }
-  /** @type {{ group?: string, tasks?: string }} */
+  /** @type {{ group?: string, tasks?: string, qualityWaived?: string }} */
   const opts = {};
   let sessionId = null;
   for (let i = 1; i < args.length; i += 1) {
     if (args[i] === '--group' && args[i + 1]) opts.group = args[(i += 1)];
     else if (args[i] === '--tasks' && args[i + 1]) opts.tasks = args[(i += 1)];
+    else if (args[i] === '--quality-waived' && args[i + 1]) opts.qualityWaived = args[(i += 1)];
     else if (args[i] === '--session' && args[i + 1]) sessionId = args[(i += 1)];
     else {
       process.stderr.write(`Unknown argument: ${args[i]}\n${USAGE}`);
       process.exit(1);
     }
+  }
+  if (opts.qualityWaived !== undefined && (!opts.qualityWaived.trim() || opts.qualityWaived.startsWith('--'))) {
+    process.stderr.write(`--quality-waived requires a non-empty reason.\n${USAGE}`);
+    process.exit(1);
   }
   if (!opts.group) {
     process.stderr.write(`--group <name> is required.\n${USAGE}`);
@@ -272,7 +432,12 @@ function runCli() {
 
   // Strict: step 1 makes a git commit, so an ambiguous session is a refusal.
   sessionId = resolveSessionOrExit(sessionId, { command: 'forge group close', strict: true });
-  const result = closeGroup({ sessionId, group: opts.group, tasks: opts.tasks });
+  const result = closeGroup({
+    sessionId,
+    group: opts.group,
+    tasks: opts.tasks,
+    qualityWaived: opts.qualityWaived ?? null,
+  });
   if (!result.ok) {
     process.stderr.write(`forge group close: step "${result.step}" failed — ${result.detail}\n`);
     process.exit(1);

@@ -140,6 +140,7 @@ where Forge's input tokens go.
    - `{PRECHECK}` is **required** — run `forge review-precheck` and paste its output verbatim. It verifies every ledger pair, no-TDD declaration, allowance and integrity gate so the reviewer judges reasons instead of re-running suites; an exit 1 means fix the integrity problems before paying for a reviewer.
    - `{DIFF_RANGE}` is **required** — the reviewer returns `NEEDS_CONTEXT` without it and you pay for the dispatch twice. Get it from `forge checkpoint --range --last` (`reviewTarget`), which also names the untracked files a diff hides. At a group close, run `forge group close` (step 8) **before** dispatching the group reviewer — it commits the group (when checkpoints are on), stamps the label, and prints the `reviewTarget` the reviewer reads. After a fix round, run it again before the re-review; a retry keeps the group's whole range.
    - `{KNOWN_FALSE}` — fill from `forge refute list --md --for-diff <range>` (this session's refutations plus up to 20 project entries that mention the changed files), or `none recorded`.
+   - `{QUALITY}` — paste `.forge/sessions/<id>/tasks/<group>/quality.md` (including disposition and `before → after` delta), or `quality: off|unavailable|waived (<reason>)`. See [../references/quality.md](../references/quality.md).
    - If `review.depth` is `spec-only`, focus on spec + tests evidence. Fill `{TASK_EVIDENCE_TARGETS}` with one entry per reviewed task (task id, executed-evidence gate state, and exact session/task ledger path), plus `{DIFF_RANGE}`, `{CAPABILITY_SPEC_EXCERPT}`, and `{PRECHECK}` (`forge review-precheck` output — it carries the guard allowances) — read actual code, not the implementer's summary. **Model:** [../references/model-selection.md](../references/model-selection.md) — `forge resolve-model --tier standard` (or `capable` for money/auth/contracts; use `fast` when `models.bias` is `prefer-fast` and not high-risk). Honor `omitModel` / `model` literally. Do **not** skip high-risk tasks.
 5. Fix loop until the reviewer approves (max `review.maxRounds` from pace; then escalate to the human). For group reviews, fix any rejected task in the group before continuing to the next group.
    **Run `forge review-check <group-review.md>` on the saved review first, and only backed blocking items start a fix round.** An unbacked Critical/Important item is downgraded to Minor (reported, not fixed in a round); a REJECTED review with no parseable list items stays REJECTED.
@@ -198,17 +199,25 @@ where Forge's input tokens go.
    not acceptance: run `forge gate check --group <id>` yourself and require
    green **before** the next step ticks that group's boxes.
 7. Mark every task the unit finished complete in `tasks.md` (`- [ ]` → `- [x]`) — tick them from the implementer's per-task report, not from its overall status; a unit that stopped part way leaves the rest unticked. That checklist is the source of truth — fleet/status/health derive `tasksComplete` from it (and heal the session cache). Still run the progress command below when you want `--subagents` updated. Detect group boundary: next line in `tasks.md` is a new `##` heading, or no remaining tasks under the current heading.
-8. **Checkpoint** — when the project opts in (`.forge/config.json` → `git.checkpoint`).
-   **At a group close, make one call instead of four:**
+8. **Pre-review quality gate + Checkpoint** — see [../references/quality.md](../references/quality.md).
+   Before closing a behavior group (when `quality.enabled` is true — on by default):
+   ```bash
+   forge quality assess --group <nn>-<slug> --tasks <ids>
+   ```
+   - Implementers already ran `forge quality --worktree` during their REFACTOR step.
+   - **Fast-path skip** (no fallback cleaner): verdict is `clean`/`note`, docs-only group (`--no-tdd`), added prod SLOC `< minSloc` (30), high-risk group (`pre.highRisk` — report-only), `quality.cleanup` is `report-only`/`off`, or `git.checkpoint` is `off` (no clean rollback point).
+   - **Conditional fallback cleaner (at most 1 pass):** when `act` items remain and cleanup is eligible, checkpoint the implementer's green state first, dispatch [../subagents/quality-cleaner-prompt.md](../subagents/quality-cleaner-prompt.md) (`--tier fast` for simple removals, `standard` for multi-file merges), re-run group-tier tests (`forge evidence --tier3 --scope group -- <cmd>` — if red, `git restore` to the pre-clean checkpoint and mark `reverted`), and re-run `forge quality assess --group <nn>-<slug>` to record the `before → after` delta.
+   - **At a group close, make one call instead of four:**
    ```bash
    forge group close --group <nn>-<slug> --tasks <ids>
+   # escape hatch when needed: --quality-waived "<reason>"
    ```
-   It checkpoints (when enabled), computes the group's diff range, checks the
+   It verifies the quality process invariant (fresh `quality.json`, disposition on `act`, newer green group-tier stamp after cleanup), checkpoints (when enabled), computes the group's diff range, checks the
    precheck and takes the review label, then prints one short block:
-   `reviewTarget` → `{DIFF_RANGE}`, the precheck verdict, and the `label` to use
+   `quality`, `reviewTarget` → `{DIFF_RANGE}`, the precheck verdict, and the `label` to use
    as the reviewer's Task description. It stops at the first failing step. The
    checkpoint comes first, so `reviewTarget` already covers exactly this group.
-   Paste the full `forge review-precheck` output into `{PRECHECK}` as before.
+   Paste the full `forge review-precheck` output into `{PRECHECK}` and `quality.md` into `{QUALITY}`.
    The single steps remain for a per-task checkpoint:
    ```bash
    forge checkpoint --group <nn>-<slug> --tasks <ids>   # per-group: at the boundary; per-task: after each task

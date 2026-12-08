@@ -24,6 +24,7 @@ export const REVIEW_DEPTH = Object.freeze(['full', 'spec-only']);
 export const TIER3 = Object.freeze(['full-workspace', 'affected-only', 'audit-tier2-only']);
 export const MODEL_BIAS = Object.freeze(['default', 'prefer-fast']);
 export const BRAINSTORM_DEPTH = Object.freeze(['full', 'short', 'minimal']);
+export const QUALITY_CLEANUP = Object.freeze(['auto', 'report-only', 'off']);
 
 /**
  * Signals that force thorough (order does not matter; any match wins).
@@ -216,7 +217,7 @@ export function expandPace(opts) {
   const overrides = opts.overrides && isPlainObject(opts.overrides) ? opts.overrides : {};
   /** @type {Record<string, unknown>} */
   const knobOverrides = {};
-  for (const key of ['review', 'verify', 'models', 'brainstorm']) {
+  for (const key of ['review', 'verify', 'models', 'brainstorm', 'quality']) {
     if (isPlainObject(overrides[key])) {
       knobOverrides[key] = overrides[key];
     }
@@ -229,6 +230,7 @@ export function expandPace(opts) {
     verify: /** @type {Record<string, unknown>} */ (expanded.verify),
     models: /** @type {Record<string, unknown>} */ (expanded.models),
     brainstorm: /** @type {Record<string, unknown>} */ (expanded.brainstorm),
+    quality: /** @type {Record<string, unknown>} */ (expanded.quality ?? { measure: true, cleanup: 'auto' }),
   };
 }
 
@@ -278,7 +280,7 @@ export function resolveEffectivePreferences(opts = {}) {
   delete overrides.presets;
   if (session?.preferencesOverride && isPlainObject(session.preferencesOverride)) {
     const o = /** @type {Record<string, unknown>} */ (session.preferencesOverride);
-    for (const key of ['review', 'verify', 'models', 'brainstorm']) {
+    for (const key of ['review', 'verify', 'models', 'brainstorm', 'quality']) {
       if (isPlainObject(o[key])) {
         overrides[key] = isPlainObject(overrides[key])
           ? deepMerge(
