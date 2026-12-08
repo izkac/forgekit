@@ -194,3 +194,37 @@ test('forge group close honors --quality-waived, docs-only groups, and quality.e
     fs.rmSync(f3.fleetHome, { recursive: true, force: true });
   }
 });
+
+test('forge group close refuses unaddressed act report with disposition=null even when cleanup is report-only or checkpoints are off', () => {
+  const f = makeBehaviorProject({
+    config: { git: { checkpoint: 'off' }, quality: { cleanup: 'report-only' } },
+  });
+  try {
+    // Plant an unaddressed act report with disposition: null (bypassing auto-record)
+    assert.equal(runForge(f.cwd, ['quality', 'assess', '--group', 'group-01', '--session', f.sessionId], f.fleetDir).status, 0);
+    const qPath = path.join(f.sessionDir, 'tasks', 'group-01', 'quality.json');
+    const qDoc = JSON.parse(fs.readFileSync(qPath, 'utf8'));
+    // First confirm assess automatically recorded report-only when cleanup=report-only
+    assert.equal(qDoc.disposition?.status, 'report-only');
+
+    // Now clear disposition to null — group close MUST still refuse and log group-quality fire
+    qDoc.disposition = null;
+    fs.writeFileSync(qPath, JSON.stringify(qDoc, null, 2), 'utf8');
+    const refused = runForge(f.cwd, ['group', 'close', '--group', 'group-01', '--tasks', '1.1', '--session', f.sessionId], f.fleetDir);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /step "quality" failed/);
+
+    // Explicit --disposition report-only restores a recorded disposition and allows close
+    const stamped = runForge(
+      f.cwd,
+      ['quality', 'assess', '--group', 'group-01', '--disposition', 'report-only', '--reason', 'brisk pace', '--session', f.sessionId],
+      f.fleetDir,
+    );
+    assert.equal(stamped.status, 0, stamped.stderr);
+    const ok = runForge(f.cwd, ['group', 'close', '--group', 'group-01', '--tasks', '1.1', '--session', f.sessionId], f.fleetDir);
+    assert.equal(ok.status, 0, ok.stderr);
+  } finally {
+    fs.rmSync(f.cwd, { recursive: true, force: true });
+    fs.rmSync(f.fleetHome, { recursive: true, force: true });
+  }
+});

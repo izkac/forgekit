@@ -227,6 +227,7 @@ export function renderGroupQualityMarkdown(report) {
  *   thresholds?: Record<string, number>,
  *   exclude?: string[],
  *   disposition?: Record<string, any> | null,
+ *   autoReportOnlyReason?: string | null,
  * }} opts
  */
 export function assessGroup(opts) {
@@ -334,7 +335,11 @@ export function assessGroup(opts) {
     };
   } else {
     const defaultDisposition =
-      measured.verdict === 'act' ? null : { status: 'none-needed', at: now };
+      measured.verdict === 'act'
+        ? opts.autoReportOnlyReason
+          ? { status: 'report-only', reason: opts.autoReportOnlyReason, at: now }
+          : null
+        : { status: 'none-needed', at: now };
     report = {
       ...measured,
       group,

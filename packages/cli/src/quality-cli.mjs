@@ -3,7 +3,7 @@
  * `forge quality` — diff-scoped size, complexity, duplication, and bloat assessment.
  *
  * Usage:
- *   forge quality assess --group <name> [--tasks <ids>] [--session <id>] [--json]
+ *   forge quality assess --group <name> [--tasks <ids>] [--disposition report-only|reverted|applied|none-needed] [--reason "<why>"] [--session <id>] [--json]
  *   forge quality assess --session [--session <id>] [--json]
  *   forge quality summary [--session <id>] [--json]
  *   forge quality --worktree [--session <id>] [--json]
@@ -13,6 +13,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { loadProjectConfig } from './config.mjs';
 import { loadSession, REPO_ROOT, resolveSessionId, resolveSessionOrExit } from './lib.mjs';
 import { assessRange } from './quality.mjs';
 import { resolveQualityConfig } from './quality-config.mjs';
@@ -230,6 +231,13 @@ function runCli() {
           ...(opts.disposition === 'applied' ? { appliedAt: new Date().toISOString() } : { at: new Date().toISOString() }),
         }
       : null;
+    const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
+    const autoReportOnlyReason =
+      qcfg.cleanup !== 'auto'
+        ? `quality.cleanup is ${qcfg.cleanup}`
+        : checkpointMode === 'off'
+          ? 'git.checkpoint is off (no rollback point)'
+          : null;
     const { report } = assessGroup({
       cwd,
       sessionDir,
@@ -239,6 +247,7 @@ function runCli() {
       thresholds: qcfg.thresholds,
       exclude: qcfg.exclude,
       disposition: explicitDisposition,
+      autoReportOnlyReason,
     });
     emitFormatted(report, opts, false);
     process.exit(0);
