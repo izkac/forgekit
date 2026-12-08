@@ -24,7 +24,7 @@ forge quality --range <a>..<b> [--json]                 # ad-hoc range check (no
    - `verdict` is `clean` or `note`,
    - the group is docs-only (`--no-tdd`),
    - added prod SLOC `< minSloc` (default `30`),
-   - the group is **high-risk** (`pre.highRisk` — report-only so the `capable` reviewer decides),
+   - the group is **high-risk** (it holds a high-risk task line — report-only so the `capable` reviewer decides; other groups of a risky change still get cleanup),
    - `quality.cleanup` is `report-only` or `off`, or
    - `git.checkpoint` is `off` (no clean rollback point — fallback cleaner defaults to report-only).
 3. **Rollback safety when eligible:** checkpoint the implementer's green state first, run one cleaner pass, re-prove with `forge evidence --tier3 --scope group`, and re-assess (`before → after` delta). If tests turn red, `git restore` back to the pre-clean checkpoint, mark `reverted`, and pass the report to the reviewer.
