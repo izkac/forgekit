@@ -1174,6 +1174,13 @@ dispatch had to be rewritten or refused because `forge resolve-model` was skippe
 A skip rate of zero *with no dispatches recorded at all* means the hook is not
 installed — a different finding entirely, and `forge analyze` says which one it is.
 
+**Quality gate outcomes.** Each finished session's digest logs what the group
+quality gate found, what cleanup fixed and what shipped — per detector kind, with
+the written reason for anything shipped `report-only` or `waived`, plus whether
+the implementer briefs carried `forge quality context`. `forge analyze` prints
+them as a "Quality gate" section: a detector that mostly ships is noise worth
+tuning, one that mostly gets fixed is earning its place.
+
 ## 14. Cheat sheet
 
 ```bash

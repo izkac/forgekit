@@ -64,3 +64,32 @@ The Markdown session summary SHALL show found, fixed and shipped per group.
 - WHEN the session is scored
 - THEN the digest's `actByKind.hotspot_growth` is `{ found: 2, fixed: 2, shipped: 0 }` and `actByKind.escape_hatch` is `{ found: 1, fixed: 0, shipped: 1 }`
 - AND `shipped` holds that group with disposition `report-only`, the reason and kinds `["escape_hatch"]`
+
+## MODIFIED Requirements
+
+### Requirement: Actionable bloat items are separated from advisory notes
+Every finding emitted by `forge quality` SHALL carry a stable id (`Q-001`, …), a location (`file`, `line`), a metric, and a bucket: `act` (clear, mechanical, fix before review) or `note` (heuristic or design judgment for the reviewer).
+
+The `act` bucket SHALL cover:
+- intra-diff duplicate blocks overlapping added lines (scanning prod and test files separately)
+- diff-vs-repo duplicate blocks overlapping added lines against same-area, same-extension tracked files (with whole-repo matching run once at session level)
+- newly added private helpers or non-entrypoint files with zero references outside their definition (excluding declared `package.json` entrypoints and `spine.json` runtime owners)
+- added commented-out code, debug output statements in non-CLI code, and newly added `TODO`/`FIXME`/`HACK` markers with no matching `forge defer` or `forge finding` entry
+- newly added test hygiene defects (`.skip`/`.only`, sleep calls, assertion-free new test files)
+- `hotspot_growth` (see "Hotspot ratchet") and unjustified `escape_hatch` items on added prod lines (see "Escape hatches on added lines")
+- an empty `catch` block with no statement and no comment in a prod file (test files are not checked for it)
+
+The `note` bucket SHALL cover single-use abstractions (new exported symbol/wrapper/file with at most one caller), files outside `brief.md`/`tasks.md` scope, oversized group diffs (`> 600` added prod SLOC), new direct dependencies, newly added public exports, extreme test-to-prod ratios, escape hatches with a written reason and Rust `.expect("…")`, and smoke-level token/secret pattern matches.
+
+The report verdict SHALL be `act` when at least one `act` item exists, `note` when only `note` items exist, and `clean` otherwise.
+
+#### Scenario: Added duplicate and debug print produce an actionable verdict
+- GIVEN a group diff that duplicates an 8-line block from a sibling module in the same area and adds a `console.log`
+- WHEN `forge quality assess --group group-02 --json` runs
+- THEN `verdict` is `"act"`
+- AND `items` lists both findings with bucket `"act"`, file paths, and line numbers
+
+#### Scenario: Unregistered TODO is flagged while deferred TODO is not
+- GIVEN a group diff with two added `TODO` lines, one registered via `forge defer add` and one unregistered
+- WHEN `forge quality assess` runs
+- THEN only the unregistered `TODO` is emitted as an `act` item

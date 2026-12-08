@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Quality by construction.**
+  - Hotspot ratchet: a prod function already at cyclomatic ≥ 40 or ≥ 200 SLOC may not grow (+1 branch or +10 SLOC is an `act` `hotspot_growth` item); shrinking one is recorded in `complexity.hotspotsReduced`. Thresholds `hotspotCyclomatic` / `hotspotSloc` / `hotspotGrowthSloc` are configurable.
+  - Escape hatches on added prod lines (`eslint-disable*`, `@ts-ignore`, `@ts-expect-error`, `as any`, `#[allow(…)]`, `.unwrap()`, `# type: ignore`, `# noqa`) are `act` unless a `why:` / `reason:` / `SAFETY:` comment or ` -- reason` justifies them; an empty `catch` in prod code is now `act`.
+  - `forge quality context --files <a,b> [--text "<task>"]` prints the code rules the gate checks (from the resolved thresholds), hotspots in the planned files and up to 8 tracked reuse candidates; the implementer brief has a `{QUALITY_CONTEXT}` slot for it.
+  - Found / fixed / shipped act counts per group and per session, in the `sessions.jsonl` digest, `forge quality summary` and as a `q 19→fixed 6→shipped 13 (report-only 13)` suffix plus project totals in `forge fleet report`.
+  - Outcome log for analysis: the digest records act outcomes per detector kind, what shipped with its written reason, hotspots reduced and how many briefs carried the quality context; `forge analyze` prints a "Quality gate" section (fix rate, per-detector table, act per 1k prod SLOC with vs without brief context, recent shipped reasons) and `/forge:analyze` reads it for noisy detectors.
+
 ## 0.3.74 — 2026-12-08
 
 - **Quality in `forge fleet`.**

@@ -28,6 +28,10 @@ forge quality context --files <a,b> [--text "<task>"]  # implementer brief: rule
 
 Planned files that do not exist yet are listed as not found; the command never fails on them.
 
+## Outcome log
+
+`forge score --write` / `forge phase done` store each session's act outcomes in the `.forge/sessions.jsonl` quality digest: `actFound` / `actFixed` / `actShipped` / `shippedBy`, per-kind `actByKind`, `shipped` (group, disposition, reason, kinds), `hotspotsReduced` and `briefContext`. `forge analyze` reads them back as its "Quality gate" section; `forge fleet report` shows the `q found→fixed→shipped` suffix.
+
 ## Cleanup guardrails and fast-path skips
 
 1. **Implementer cleans first** via `forge quality --worktree` during TDD REFACTOR (zero extra dispatches).
