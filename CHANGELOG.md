@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.3.74 — 2026-12-08
+
+- **Quality in `forge fleet`.**
+  - `forge fleet list` / `watch` show CODE and TESTS (net SLOC), CX (Δcyclomatic / max function) and a session-wide QUALITY cell (worst verdict, total `act` items, `fix…` while the latest group awaits cleanup, `rpt-only` / `waived` / `reverted`, `−N` SLOC removed by cleanup), read from the group reports on disk with no git or scan per refresh. A group still awaiting cleanup gets a `!` line with its issue counts.
+  - `forge fleet view` lists each group's quality line and the most complex functions; `forge fleet backfill [--force]` measures finished sessions that predate the gate, pinned to the session's own commit range.
+  - `forge fleet watch` redraws in place instead of clearing the screen every tick (no blinking) and hides the cursor while running.
+- **Quality gate fixes.**
+  - Fallback cleanup was report-only for every group whenever a risk word appeared anywhere in the plan; it now applies only to a group that holds a high-risk task line (change-wide read as the fallback when the group can't be matched).
+  - OpenSpec's `## Migration Plan` design heading no longer classifies a change as high-risk (it flagged nearly every OpenSpec change, also forcing the `capable` review tier); an actual migration described under it still does.
+  - `forge quality assess --group` and the `forge group close` staleness hash now include nested repositories — projects whose code lives in nested repos were measured as docs-only.
+  - Function nesting depth is capped by branch count, so data-literal braces (`json!({ [ { … } ] })`) no longer read as deep nesting; complexity reports record `maxFunction`.
+
 ## 0.3.73 — 2026-12-08
 
 - **Pre-review group quality gate & change-size rollup (`forge quality`).**
