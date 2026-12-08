@@ -228,3 +228,26 @@ test('forge group close refuses unaddressed act report with disposition=null eve
     fs.rmSync(f.fleetHome, { recursive: true, force: true });
   }
 });
+
+test('high-risk group auto-records report-only disposition during assess and closes cleanly', () => {
+  const f = makeBehaviorProject({ config: { git: { checkpoint: 'per-group' } } });
+  try {
+    const sessPath = path.join(f.sessionDir, 'session.json');
+    const sess = JSON.parse(fs.readFileSync(sessPath, 'utf8'));
+    sess.paceSignal = 'stripe payment checkout billing handler';
+    fs.writeFileSync(sessPath, JSON.stringify(sess), 'utf8');
+
+    const a = runForge(f.cwd, ['quality', 'assess', '--group', 'group-01', '--tasks', '1.1', '--session', f.sessionId], f.fleetDir);
+    assert.equal(a.status, 0, a.stderr);
+    const qDoc = JSON.parse(fs.readFileSync(path.join(f.sessionDir, 'tasks', 'group-01', 'quality.json'), 'utf8'));
+    assert.equal(qDoc.verdict, 'act');
+    assert.equal(qDoc.disposition?.status, 'report-only');
+    assert.match(qDoc.disposition?.reason ?? '', /high-risk/i);
+
+    const ok = runForge(f.cwd, ['group', 'close', '--group', 'group-01', '--tasks', '1.1', '--session', f.sessionId], f.fleetDir);
+    assert.equal(ok.status, 0, ok.stderr);
+  } finally {
+    fs.rmSync(f.cwd, { recursive: true, force: true });
+    fs.rmSync(f.fleetHome, { recursive: true, force: true });
+  }
+});

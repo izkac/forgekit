@@ -15,6 +15,8 @@ import { pathToFileURL } from 'node:url';
 
 import { loadProjectConfig } from './config.mjs';
 import { loadSession, REPO_ROOT, resolveSessionId, resolveSessionOrExit } from './lib.mjs';
+import { collectPlanFacts } from './plan-facts.mjs';
+import { isHighRiskText } from './preferences.mjs';
 import { assessRange } from './quality.mjs';
 import { resolveQualityConfig } from './quality-config.mjs';
 import {
@@ -232,12 +234,17 @@ function runCli() {
         }
       : null;
     const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
+    const highRisk =
+      collectPlanFacts({ cwd, session }).highRisk === true ||
+      isHighRiskText([session.paceSignal, session.slug].filter(Boolean).join(' '));
     const autoReportOnlyReason =
       qcfg.cleanup !== 'auto'
         ? `quality.cleanup is ${qcfg.cleanup}`
         : checkpointMode === 'off'
           ? 'git.checkpoint is off (no rollback point)'
-          : null;
+          : highRisk
+            ? 'high-risk group (report-only for capable reviewer)'
+            : null;
     const { report } = assessGroup({
       cwd,
       sessionDir,
