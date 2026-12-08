@@ -27,6 +27,10 @@ spec excerpt sends you there; no directory sweeps, no grepping for related code.
 
 {PRECHECK}   <!-- REQUIRED. Unfilled or still `{PRECHECK}` → return `NEEDS_CONTEXT`; nothing below substitutes for it. Paste `forge review-precheck` output verbatim: integrity, per-task red→green pairing or no-TDD declaration, guard allowances, changed files. -->
 
+## Quality summary (machine-measured — do not re-run)
+
+{QUALITY_SUMMARY}   <!-- coordinator: paste `forge quality summary` output (or `quality: off|unavailable`). -->
+
 ## Checks — all four, one pass
 
 1. **Spec:** every requirement in the excerpt is implemented in the diff;

@@ -30,6 +30,7 @@ import { SELF_REVIEW_RE, attributionRegion } from './review-census.mjs';
 import { isRejected } from './review-check.mjs';
 import { collectPlanFacts } from './plan-facts.mjs';
 import { isHighRiskText } from './preferences.mjs';
+import { listGroupQualityReports, renderGroupQualityOneLiner } from './quality-report.mjs';
 
 /**
  * @param {string} file
@@ -153,6 +154,26 @@ function changedFiles(cwd, baseCommit) {
 }
 
 /**
+ * Collect recorded per-group quality report summaries for the reviewer precheck.
+ * @param {string} sessionDir
+ */
+function qualityFacts(sessionDir) {
+  return listGroupQualityReports(sessionDir).map(({ group, report }) => {
+    const active = report?.after ?? report;
+    const disposition = report?.disposition?.status ?? null;
+    const waiverReason = disposition === 'waived' ? (report?.disposition?.reason ?? null) : null;
+    return {
+      group,
+      available: report?.available === true,
+      verdict: active?.verdict ?? null,
+      disposition,
+      waiverReason,
+      line: renderGroupQualityOneLiner(report),
+    };
+  });
+}
+
+/**
  * @param {{ cwd?: string, sessionDir: string, session: Record<string, any>, integrity?: boolean, quick?: boolean }} opts
  *   `quick` — only what the tier rail needs (reviews + risk); no git, no ledgers, no integrity.
  */
@@ -198,6 +219,7 @@ export function collectPrecheck(opts) {
     allowancesError,
     changed: quick ? null : changedFiles(cwd, session.baseCommit),
     reviews,
+    quality: quick ? [] : qualityFacts(sessionDir),
     finalReview: {
       mode,
       tier: highRisk || mode === 'full-diff' ? 'capable' : 'standard',
@@ -234,6 +256,17 @@ export function renderPrecheck(p) {
     lines.push('', `### Changed since base (${p.changed.tracked.length} tracked, ${p.changed.untracked.length} untracked)`);
     for (const f of p.changed.tracked) lines.push(`- ${f}`);
     for (const f of p.changed.untracked) lines.push(`- ?? ${f}`);
+  }
+  lines.push('', '### Quality reports');
+  const qualityRows = Array.isArray(p.quality) ? p.quality : [];
+  if (qualityRows.length === 0) lines.push('- none recorded');
+  for (const q of qualityRows) {
+    const disp = q.waiverReason
+      ? ` (waived: ${q.waiverReason})`
+      : q.disposition
+        ? ` (${q.disposition})`
+        : '';
+    lines.push(`- ${q.group}: ${q.line}${disp}`);
   }
   lines.push('', '### Reviews already recorded');
   if (p.reviews.length === 0) lines.push('- none — no dispatched reviewer has read this change yet');

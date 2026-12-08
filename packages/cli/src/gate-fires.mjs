@@ -43,6 +43,7 @@ export const GATE_IDS = [
   'checkpoint',
   'lease-guard',
   'lease-busy',
+  'group-quality',
 ];
 
 export function firesLogPath() {

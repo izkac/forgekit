@@ -61,6 +61,16 @@ cannot exercise:
 
 **Read the actual code.** The summary above was written by the party under review — it is a map, not evidence. Read the diff range before any verdict; verify each spec requirement against what the code does, not what the summary says it does. Reading less than the whole diff is the one economy not open to you.
 
+## Quality report (machine-measured — do not re-run)
+
+{QUALITY}   <!-- coordinator: paste `tasks/<group>/quality.md` (including disposition and before->after delta), or `quality: off|unavailable|waived (<reason>)`. -->
+
+Do **not** re-run `forge quality`. Judge what the CLI cannot:
+- Weigh each `note` item (single-use wrappers, scope-creep files, new public exports, new dependencies, oversized diff).
+- If cleanup ran, verify its edits stayed inside the group diff, preserved behavior, and did not weaken tests.
+- Treat a weak skip/waiver reason on an `act` item — or an unjustified net-SLOC increase during cleanup — as a finding.
+- Do not re-raise measured `act` items that cleanup already resolved.
+
 ## Check — spec compliance first, then quality
 
 **Spec compliance** (gate — check before quality):
@@ -84,7 +94,7 @@ cannot exercise:
 
 **Code quality:**
 
-- Simplicity — no over-engineering
+- Simplicity — judge `note` items in `{QUALITY}` (single-use abstractions, bloat, scope creep) and verify any pre-review cleanup kept behavior identical
 - Surgical diff — no unrelated edits
 - Error handling — no silent failures
 - Tests — meaningful coverage for behaviour changes; the tests added would fail on a no-op. Evidence shape is already verified in the precheck (ledger pair, legacy `test-evidence.md`, or `--no-tdd` declaration) — judge only the reasons, as above

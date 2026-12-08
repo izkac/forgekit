@@ -30,6 +30,8 @@ import { isHighRiskText, resolveEffectivePreferences } from './preferences.mjs';
 import { reviewCensus } from './review-census.mjs';
 import { reviewEvidence } from './metrics/review-evidence.mjs';
 import { frozenReviewVerdict } from './review-verdict.mjs';
+import { summarizeSessionQuality } from './quality-report.mjs';
+import { resolveQualityConfig } from './quality-config.mjs';
 import {
   appendDeferralLedger,
   appendKnownFalseLedger,
@@ -865,6 +867,24 @@ export function scoreSession(opts) {
   // exists to avoid.
   const { allowances, error: allowancesError } = loadAllowancesForScorecard(sessionDir);
 
+  let quality;
+  try {
+    const qcfg = resolveQualityConfig({ cwd, forgeDir: path.resolve(sessionDir, '..', '..'), session });
+    quality = qcfg.enabled
+      ? summarizeSessionQuality({
+          cwd,
+          sessionDir,
+          session,
+          wholeRepoDup: false,
+          writeFiles: false,
+          thresholds: qcfg.thresholds,
+          exclude: qcfg.exclude,
+        })
+      : { available: false, reason: 'quality disabled in .forge/config.json' };
+  } catch (err) {
+    quality = { available: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+
   return {
     version: 1,
     scoredAt: new Date().toISOString(),
@@ -886,6 +906,7 @@ export function scoreSession(opts) {
       at: a.at ?? null,
     })),
     allowancesError,
+    quality,
     humanPrompts,
     interpretation: interpretGrade(grade, score, session),
   };
@@ -951,6 +972,25 @@ export function formatScorecardMarkdown(card) {
   for (const c of card.checks) {
     const notes = c.notes.map((n) => n.replace(/\|/g, '/')).join('; ') || '—';
     lines.push(`| ${c.label} | ${c.points}/${c.max} | ${notes} |`);
+  }
+  lines.push('');
+  lines.push('## Quality (informational — ungraded in v1)');
+  lines.push('');
+  if (card.quality?.available) {
+    const q = card.quality;
+    const s = q.size;
+    const net = s.total.netSloc;
+    lines.push(
+      `- **Change size:** net ${net >= 0 ? '+' : ''}${net} SLOC (+${s.total.addedSloc}/−${s.total.deletedSloc}) — prod +${s.prod.addedSloc}/−${s.prod.deletedSloc}, tests +${s.tests.addedSloc}/−${s.tests.deletedSloc}, docs +${s.docs.addedSloc}, config +${s.config.addedSloc}`,
+    );
+    lines.push(
+      `- **Complexity (delta):** Δcyclomatic +${q.complexity.deltaCyclomatic}, max ${q.complexity.maxCyclomatic}, ${q.complexity.newOverThreshold.length} new over threshold`,
+    );
+    lines.push(
+      `- **Duplication & cleanup:** ${q.duplication.duplicatedLines} duplicated lines · ${q.groupsAssessed} group(s) assessed · cleanup saved ${q.cleanupSlocSaved} SLOC${q.waived ? ' · waived' : ''}`,
+    );
+  } else {
+    lines.push(`- unavailable (${card.quality?.reason ?? 'no measurement'})`);
   }
   lines.push('');
   lines.push('## Human ship-check (L3 — answer after done)');

@@ -58,6 +58,7 @@ const COMMANDS = {
   analyze: { script: 'analyze-cli.mjs', aliases: ['analyse'] },
   escapes: { script: 'escapes-cli.mjs', aliases: ['escape'] },
   fires: { script: 'fires-cli.mjs' },
+  quality: { script: 'quality-cli.mjs' },
 };
 
 function printHelp() {
@@ -109,6 +110,7 @@ Commands:
   analyze [--json]        Coverage, per-model/phase totals, policy skip rate
   escapes [list|confirm|dismiss|verify|report]  Escape candidates after done; operator confirms/dismisses or replays the fix test; Escape rate
   fires [--json] [--since <iso>]  Gate fire counts per gate across the fleet (zeros included)
+  quality assess|--worktree|--range|summary  Diff-scoped size, complexity, duplication, and bloat assessment
 
 Prefer \`forgekit install\` to pick multiple skills + agents at once.
 

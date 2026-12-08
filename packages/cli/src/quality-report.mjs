@@ -1,0 +1,569 @@
+/**
+ * Session/group orchestration, persistence, rollup, and Markdown rendering for `forge quality`.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { loadProjectConfig } from './config.mjs';
+import { openFindings } from './findings.mjs';
+import { loadDeferrals, resolveChangeDir, spinePath } from './integrity.mjs';
+import { readJson, writeJson } from './lib.mjs';
+import { toPosix } from './debloat/classify.mjs';
+import { assessRange, computeDiffHash } from './quality.mjs';
+
+const FILE_PATH_TOKEN_RE = /(?:^|[\s`("'])([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[a-z0-9]+)(?=$|[\s`)"',:;])/g;
+
+/**
+ * Extract repo-relative file path mentions from prose (brief.md / tasks.md).
+ * @param {string} text
+ * @returns {string[]}
+ */
+function extractMentionedPaths(text) {
+  /** @type {Set<string>} */
+  const out = new Set();
+  for (const m of String(text || '').matchAll(FILE_PATH_TOKEN_RE)) {
+    out.add(toPosix(m[1]));
+  }
+  return [...out];
+}
+
+/**
+ * Resolve the base commit for a group (matching `group-close.mjs` retry logic).
+ * @param {Record<string, any>} session
+ * @param {string | null} [group]
+ * @returns {string | null}
+ */
+export function resolveGroupBaseCommit(session, group = null) {
+  const checkpoints = Array.isArray(session?.checkpoints) ? session.checkpoints : [];
+  if (group && checkpoints.length > 0) {
+    let runStart = checkpoints.length;
+    while (runStart > 0 && checkpoints[runStart - 1]?.group === group) runStart -= 1;
+    if (runStart < checkpoints.length) {
+      return checkpoints[runStart - 1]?.sha ?? session.baseCommit ?? null;
+    }
+  }
+  if (checkpoints.length > 0) return checkpoints[checkpoints.length - 1]?.sha ?? session.baseCommit ?? null;
+  return session?.baseCommit ?? null;
+}
+
+/**
+ * Collect file hashes already assessed by earlier groups when `git.checkpoint` is `off`.
+ * @param {string} cwd
+ * @param {string} sessionDir
+ * @param {string | null} currentGroup
+ * @returns {Record<string, string> | null}
+ */
+export function collectPreviousGroupFileHashes(cwd, sessionDir, currentGroup) {
+  const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
+  if (checkpointMode !== 'off') return null;
+
+  const tasksDir = path.join(sessionDir, 'tasks');
+  if (!fs.existsSync(tasksDir)) return null;
+  /** @type {Record<string, string>} */
+  const merged = {};
+  const entries = fs
+    .readdirSync(tasksDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && e.name !== currentGroup)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const qPath = path.join(tasksDir, entry.name, 'quality.json');
+    if (!fs.existsSync(qPath)) continue;
+    try {
+      const q = readJson(qPath);
+      if (q?.fileHashes && typeof q.fileHashes === 'object') {
+        Object.assign(merged, q.fileHashes);
+      }
+    } catch {
+      /* ignore unreadable */
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
+}
+
+/**
+ * Gather Forge session context (deferrals, findings, spine owners, planned files).
+ * @param {{ cwd: string, sessionDir: string, session: Record<string, any>, group?: string | null }} opts
+ */
+export function gatherSessionContext({ cwd, sessionDir, session, group = null }) {
+  /** @type {string[]} */
+  const knownDeferrals = [];
+  try {
+    for (const d of loadDeferrals(sessionDir) ?? []) {
+      if (d?.reason) knownDeferrals.push(String(d.reason));
+    }
+  } catch {
+    /* optional */
+  }
+  try {
+    const forgeDir = path.resolve(sessionDir, '..', '..');
+    for (const f of openFindings(forgeDir) ?? []) {
+      if (f?.text) knownDeferrals.push(String(f.text));
+    }
+  } catch {
+    /* optional */
+  }
+
+  /** @type {string[]} */
+  const spineOwners = [];
+  /** @type {string[]} */
+  const plannedFiles = [];
+  try {
+    const changeDir = resolveChangeDir({ cwd, session });
+    if (changeDir) {
+      const sp = spinePath(changeDir);
+      if (fs.existsSync(sp)) {
+        const spine = readJson(sp);
+        for (const row of spine?.rows ?? []) {
+          if (row?.runtimeOwner) spineOwners.push(String(row.runtimeOwner));
+          if (row?.library) spineOwners.push(String(row.library));
+        }
+      }
+      const tasksMd = path.join(changeDir, 'tasks.md');
+      if (fs.existsSync(tasksMd)) {
+        plannedFiles.push(...extractMentionedPaths(fs.readFileSync(tasksMd, 'utf8')));
+      }
+    }
+  } catch {
+    /* optional */
+  }
+  if (group) {
+    const briefMd = path.join(sessionDir, 'tasks', group, 'brief.md');
+    if (fs.existsSync(briefMd)) {
+      try {
+        plannedFiles.push(...extractMentionedPaths(fs.readFileSync(briefMd, 'utf8')));
+      } catch {
+        /* optional */
+      }
+    }
+  }
+
+  return { knownDeferrals, spineOwners, plannedFiles: [...new Set(plannedFiles)] };
+}
+
+/**
+ * Format a compact one-line summary for CLI / `group close` / `precheck`.
+ * @param {Record<string, any>} report
+ * @returns {string}
+ */
+export function renderGroupQualityOneLiner(report) {
+  if (!report || report.available === false) {
+    return `quality: unavailable (${report?.reason ?? 'no measurement'})`;
+  }
+  const active = report.after ?? report;
+  const actCount = (active.items ?? []).filter((i) => i.bucket === 'act').length;
+  const noteCount = (active.items ?? []).filter((i) => i.bucket === 'note').length;
+  const prod = active.size?.prod ?? { addedSloc: 0, deletedSloc: 0 };
+  const tests = active.size?.tests ?? { addedSloc: 0 };
+  const net = active.size?.total?.netSloc ?? 0;
+  const sign = net >= 0 ? '+' : '';
+  const deltaStr = report.delta
+    ? `; cleanup saved ${report.delta.totalSlocSaved} SLOC (act ${report.delta.actBefore}→${report.delta.actAfter})`
+    : '';
+  return `quality: ${active.verdict} (${actCount} act, ${noteCount} note) — net ${sign}${net} SLOC (prod +${prod.addedSloc}/−${prod.deletedSloc}, tests +${tests.addedSloc}); Δcyclomatic +${active.complexity?.deltaCyclomatic ?? 0}${deltaStr}`;
+}
+
+/**
+ * Render a group quality JSON document into readable Markdown for `{QUALITY}` packets.
+ * @param {Record<string, any>} report
+ * @returns {string}
+ */
+export function renderGroupQualityMarkdown(report) {
+  if (!report || report.available === false) {
+    return `# Quality report\n\n- **Status:** unavailable (${report?.reason ?? 'no base commit'})\n`;
+  }
+  const active = report.after ?? report;
+  const s = active.size;
+  const c = active.complexity;
+  const d = active.duplication;
+  const lines = [
+    `# Quality report — ${report.group ?? 'diff'}`,
+    '',
+    `- **Verdict:** \`${active.verdict}\``,
+    `- **Range:** \`${report.range}\` (diffHash \`${report.diffHash}\`)`,
+    `- **Size:** net ${s.total.netSloc >= 0 ? '+' : ''}${s.total.netSloc} SLOC (+${s.total.addedSloc} / −${s.total.deletedSloc}) — prod +${s.prod.addedSloc}/−${s.prod.deletedSloc}, tests +${s.tests.addedSloc}/−${s.tests.deletedSloc}, docs +${s.docs.addedSloc}, config +${s.config.addedSloc}`,
+    `- **Files:** ${s.files.newFiles.length} new, ${s.files.modified.length} modified, ${s.files.deleted.length} deleted${s.testToProdRatio !== null ? ` · test:prod ${s.testToProdRatio}x` : ''}`,
+    `- **Complexity (delta):** Δcyclomatic +${c.deltaCyclomatic}, max new/worsened ${c.maxCyclomatic}, ${c.newOverThreshold.length} new over threshold, ${c.worsenedFunctions.length} worsened`,
+    `- **Duplication:** ${d.duplicatedLines} duplicated lines (${d.intraDiff.length} intra-diff, ${d.vsRepo.length} vs-repo cluster(s))`,
+  ];
+
+  if (report.delta) {
+    lines.push(
+      `- **Cleanup delta:** prod SLOC saved ${report.delta.prodSlocSaved}, total SLOC saved ${report.delta.totalSlocSaved}, act items ${report.delta.actBefore}→${report.delta.actAfter}`,
+    );
+  }
+  if (report.disposition?.status) {
+    const why = report.disposition.reason ? ` — ${report.disposition.reason}` : '';
+    lines.push(`- **Disposition:** \`${report.disposition.status}\`${why}`);
+  }
+
+  const actItems = (active.items ?? []).filter((i) => i.bucket === 'act');
+  const noteItems = (active.items ?? []).filter((i) => i.bucket === 'note');
+
+  lines.push('', '## Actionable items (`act`)');
+  if (actItems.length === 0) lines.push('- none');
+  for (const item of actItems) {
+    lines.push(`- **${item.id}** [${item.kind}] \`${item.file}:${item.line}\` (${item.metric}) — ${item.detail}`);
+  }
+
+  lines.push('', '## Advisory notes (`note` — reviewer judgment)');
+  if (noteItems.length === 0) lines.push('- none');
+  for (const item of noteItems) {
+    lines.push(`- **${item.id}** [${item.kind}] \`${item.file}:${item.line}\` (${item.metric}) — ${item.detail}`);
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Run and persist a group-level quality assessment (recording `before → after` delta on re-assess).
+ *
+ * @param {{
+ *   cwd: string,
+ *   sessionDir: string,
+ *   session: Record<string, any>,
+ *   group: string,
+ *   tasks?: string | null,
+ *   thresholds?: Record<string, number>,
+ *   exclude?: string[],
+ *   disposition?: Record<string, any> | null,
+ *   autoReportOnlyReason?: string | null,
+ * }} opts
+ */
+export function assessGroup(opts) {
+  const { cwd, sessionDir, session, group } = opts;
+  const baseCommit = resolveGroupBaseCommit(session, group);
+  const groupDir = path.join(sessionDir, 'tasks', group);
+  const jsonPath = path.join(groupDir, 'quality.json');
+  const mdPath = path.join(groupDir, 'quality.md');
+
+  if (!baseCommit) {
+    const unavailable = {
+      version: 1,
+      available: false,
+      group,
+      assessedAt: new Date().toISOString(),
+      reason: 'no base commit recorded on session',
+    };
+    writeJson(jsonPath, unavailable);
+    fs.writeFileSync(mdPath, renderGroupQualityMarkdown(unavailable), 'utf8');
+    return { report: unavailable, jsonPath, mdPath };
+  }
+
+  const ctx = gatherSessionContext({ cwd, sessionDir, session, group });
+  const previousFileHashes = collectPreviousGroupFileHashes(cwd, sessionDir, group);
+  const measured = assessRange({
+    cwd,
+    baseCommit,
+    includeWorktree: true,
+    previousFileHashes,
+    thresholds: opts.thresholds,
+    exclude: opts.exclude,
+    knownDeferrals: ctx.knownDeferrals,
+    plannedFiles: ctx.plannedFiles,
+    spineOwners: ctx.spineOwners,
+  });
+
+  if (!measured.available) {
+    const unavailable = {
+      version: 1,
+      available: false,
+      group,
+      assessedAt: new Date().toISOString(),
+      reason: measured.reason,
+    };
+    writeJson(jsonPath, unavailable);
+    fs.writeFileSync(mdPath, renderGroupQualityMarkdown(unavailable), 'utf8');
+    return { report: unavailable, jsonPath, mdPath };
+  }
+
+  const now = new Date().toISOString();
+  let existing = null;
+  if (fs.existsSync(jsonPath)) {
+    try {
+      existing = readJson(jsonPath);
+    } catch {
+      existing = null;
+    }
+  }
+
+  let report;
+  if (existing && existing.available === true && existing.diffHash === measured.diffHash) {
+    // Idempotent re-run on unchanged diff: preserve initial snapshot, after, and delta.
+    report = {
+      ...existing,
+      ...(opts.disposition ? { disposition: opts.disposition } : {}),
+    };
+  } else if (existing && existing.available === true && existing.diffHash !== measured.diffHash) {
+    const actBefore = (existing.items ?? []).filter((i) => i.bucket === 'act').length;
+    const actAfter = (measured.items ?? []).filter((i) => i.bucket === 'act').length;
+    const prodSlocSaved = Math.max(0, (existing.size?.prod?.addedSloc ?? 0) - (measured.size?.prod?.addedSloc ?? 0));
+    const testSlocSaved = Math.max(0, (existing.size?.tests?.addedSloc ?? 0) - (measured.size?.tests?.addedSloc ?? 0));
+    const totalSlocSaved = Math.max(0, (existing.size?.total?.addedSloc ?? 0) - (measured.size?.total?.addedSloc ?? 0));
+    const dupBefore = existing.duplication?.duplicatedLines ?? 0;
+    const dupAfter = measured.duplication?.duplicatedLines ?? 0;
+    const duplicatedLinesSaved = Math.max(0, dupBefore - dupAfter);
+    const keepDisposition =
+      opts.disposition ??
+      (measured.verdict === 'act' && existing.disposition?.status === 'none-needed'
+        ? null
+        : existing.disposition ?? (measured.verdict === 'act' ? { status: 'applied', appliedAt: now } : { status: 'applied', appliedAt: now }));
+    report = {
+      ...existing,
+      diffHash: measured.diffHash,
+      fileHashes: measured.fileHashes,
+      currentVerdict: measured.verdict,
+      after: {
+        assessedAt: now,
+        verdict: measured.verdict,
+        size: measured.size,
+        complexity: measured.complexity,
+        duplication: measured.duplication,
+        items: measured.items,
+      },
+      delta: {
+        prodSlocSaved,
+        testSlocSaved,
+        totalSlocSaved,
+        duplicatedLinesSaved,
+        deltaDuplicatedLines: dupAfter - dupBefore,
+        deltaCyclomatic: (measured.complexity?.deltaCyclomatic ?? 0) - (existing.complexity?.deltaCyclomatic ?? 0),
+        actBefore,
+        actAfter,
+      },
+      disposition: keepDisposition,
+    };
+  } else {
+    const defaultDisposition =
+      measured.verdict === 'act'
+        ? opts.autoReportOnlyReason
+          ? { status: 'report-only', reason: opts.autoReportOnlyReason, at: now }
+          : null
+        : { status: 'none-needed', at: now };
+    report = {
+      ...measured,
+      group,
+      tasks: opts.tasks ?? null,
+      assessedAt: now,
+      currentVerdict: measured.verdict,
+      disposition: opts.disposition ?? existing?.disposition ?? defaultDisposition,
+      after: null,
+      delta: null,
+    };
+  }
+
+  writeJson(jsonPath, report);
+  fs.writeFileSync(mdPath, renderGroupQualityMarkdown(report), 'utf8');
+  return { report, jsonPath, mdPath };
+}
+
+/**
+ * Read all per-group `quality.json` artifacts for a session.
+ * @param {string} sessionDir
+ */
+export function listGroupQualityReports(sessionDir) {
+  const tasksDir = path.join(sessionDir, 'tasks');
+  if (!fs.existsSync(tasksDir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const qPath = path.join(tasksDir, entry.name, 'quality.json');
+    if (!fs.existsSync(qPath)) continue;
+    try {
+      out.push({ group: entry.name, file: qPath, report: readJson(qPath) });
+    } catch {
+      /* skip corrupt */
+    }
+  }
+  return out.sort((a, b) => a.group.localeCompare(b.group));
+}
+
+/**
+ * Render the session-wide quality summary into Markdown.
+ * @param {Record<string, any>} summary
+ * @returns {string}
+ */
+export function renderSessionQualityMarkdown(summary) {
+  if (!summary || summary.available === false) {
+    return `# Session quality summary\n\n- **Status:** unavailable (${summary?.reason ?? 'no base commit'})\n`;
+  }
+  const s = summary.size;
+  const c = summary.complexity;
+  const lines = [
+    '# Session quality summary',
+    '',
+    `- **Change size:** net ${s.total.netSloc >= 0 ? '+' : ''}${s.total.netSloc} SLOC (+${s.total.addedSloc} / −${s.total.deletedSloc}) — prod +${s.prod.addedSloc}/−${s.prod.deletedSloc}, tests +${s.tests.addedSloc}/−${s.tests.deletedSloc}, docs +${s.docs.addedSloc}, config +${s.config.addedSloc}`,
+    `- **Files:** ${s.files.newFiles.length} new, ${s.files.modified.length} modified, ${s.files.deleted.length} deleted`,
+    `- **Complexity (delta):** Δcyclomatic +${c.deltaCyclomatic}, max ${c.maxCyclomatic}, ${c.newOverThreshold.length} new over threshold, ${c.worsenedFunctions.length} worsened`,
+    `- **Duplication:** ${summary.duplication.duplicatedLines} duplicated lines (${summary.duplication.intraDiff.length} intra-diff, ${summary.duplication.vsRepo.length} vs-repo)`,
+    `- **Groups assessed:** ${summary.groupsAssessed} · **Cleanup SLOC saved:** ${summary.cleanupSlocSaved}${summary.waived ? ' · **Waived:** yes' : ''}`,
+  ];
+  if (summary.groups.length > 0) {
+    lines.push('', '| Group | Verdict | Prod SLOC | Test SLOC | Act | Disposition | Saved |');
+    lines.push('| ----- | ------- | --------- | --------- | --- | ----------- | ----- |');
+    for (const g of summary.groups) {
+      lines.push(
+        `| ${g.group} | ${g.verdict} | +${g.addedProdSloc}/−${g.deletedProdSloc} | +${g.addedTestSloc} | ${g.actCount} | ${g.disposition ?? '—'} | ${g.cleanupSlocSaved} |`,
+      );
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Compute (and optionally persist) the session-wide quality rollup over `baseCommit..HEAD` + worktree
+ * plus any `nestedBaseCommits`.
+ *
+ * @param {{
+ *   cwd: string,
+ *   sessionDir: string,
+ *   session: Record<string, any>,
+ *   wholeRepoDup?: boolean,
+ *   writeFiles?: boolean,
+ *   thresholds?: Record<string, number>,
+ *   exclude?: string[],
+ * }} opts
+ */
+export function summarizeSessionQuality(opts) {
+  const { cwd, sessionDir, session, wholeRepoDup = false, writeFiles = false } = opts;
+  if (!session?.baseCommit) {
+    return { available: false, reason: 'no base commit recorded on session' };
+  }
+
+  const ctx = gatherSessionContext({ cwd, sessionDir, session });
+  const main = assessRange({
+    cwd,
+    baseCommit: session.baseCommit,
+    includeWorktree: true,
+    wholeRepoDup,
+    thresholds: opts.thresholds,
+    exclude: opts.exclude,
+    knownDeferrals: ctx.knownDeferrals,
+    plannedFiles: ctx.plannedFiles,
+    spineOwners: ctx.spineOwners,
+  });
+
+  if (!main.available) {
+    return { available: false, reason: main.reason };
+  }
+
+  // Fold nested repos when present on the session.
+  const nested = session.nestedBaseCommits && typeof session.nestedBaseCommits === 'object'
+    ? session.nestedBaseCommits
+    : {};
+  for (const [relRepo, nestedBase] of Object.entries(nested)) {
+    if (typeof nestedBase !== 'string' || !nestedBase) continue;
+    const nestedCwd = path.join(cwd, ...toPosix(relRepo).split('/'));
+    if (!fs.existsSync(nestedCwd)) continue;
+    const sub = assessRange({
+      cwd: nestedCwd,
+      baseCommit: nestedBase,
+      includeWorktree: true,
+      wholeRepoDup,
+      thresholds: opts.thresholds,
+      exclude: opts.exclude,
+    });
+    if (!sub.available) continue;
+    for (const key of ['prod', 'tests', 'docs', 'config']) {
+      for (const field of ['files', 'addedLines', 'deletedLines', 'netLines', 'addedSloc', 'deletedSloc', 'netSloc']) {
+        main.size[key][field] += sub.size[key][field];
+      }
+    }
+    main.size.total.addedSloc += sub.size.total.addedSloc;
+    main.size.total.deletedSloc += sub.size.total.deletedSloc;
+    main.size.total.netSloc += sub.size.total.netSloc;
+    for (const fKey of ['added', 'modified', 'deleted', 'renamed', 'newFiles', 'ignored']) {
+      main.size.files[fKey].push(...sub.size.files[fKey].map((f) => `${toPosix(relRepo)}/${f}`));
+    }
+    main.size.testToProdRatio =
+      main.size.prod.addedSloc > 0
+        ? Number((main.size.tests.addedSloc / main.size.prod.addedSloc).toFixed(2))
+        : null;
+    main.complexity.deltaCyclomatic += sub.complexity.deltaCyclomatic;
+    main.complexity.maxCyclomatic = Math.max(main.complexity.maxCyclomatic, sub.complexity.maxCyclomatic);
+    main.complexity.newOverThreshold.push(...sub.complexity.newOverThreshold);
+    main.complexity.worsenedFunctions.push(...sub.complexity.worsenedFunctions);
+    main.duplication.intraDiff.push(...sub.duplication.intraDiff);
+    main.duplication.vsRepo.push(...sub.duplication.vsRepo);
+    main.duplication.duplicatedLines += sub.duplication.duplicatedLines;
+    main.items.push(...sub.items.map((it) => ({ ...it, file: `${toPosix(relRepo)}/${it.file}` })));
+    if (sub.verdict === 'act') main.verdict = 'act';
+    else if (sub.verdict === 'note' && main.verdict === 'clean') main.verdict = 'note';
+  }
+
+  const groupReports = listGroupQualityReports(sessionDir);
+  let cleanupSlocSaved = 0;
+  let waived = false;
+  const groups = [];
+  for (const { group, report } of groupReports) {
+    if (!report || report.available === false) continue;
+    const active = report.after ?? report;
+    const saved = report.delta?.totalSlocSaved ?? 0;
+    cleanupSlocSaved += saved;
+    if (report.disposition?.status === 'waived') waived = true;
+    groups.push({
+      group,
+      verdict: active.verdict ?? 'clean',
+      addedProdSloc: active.size?.prod?.addedSloc ?? 0,
+      deletedProdSloc: active.size?.prod?.deletedSloc ?? 0,
+      addedTestSloc: active.size?.tests?.addedSloc ?? 0,
+      actCount: (active.items ?? []).filter((i) => i.bucket === 'act').length,
+      disposition: report.disposition?.status ?? null,
+      cleanupSlocSaved: saved,
+    });
+  }
+
+  const summary = {
+    version: 1,
+    available: true,
+    sessionId: session.id ?? null,
+    summarizedAt: new Date().toISOString(),
+    range: main.range,
+    verdict: main.verdict,
+    size: main.size,
+    complexity: main.complexity,
+    duplication: main.duplication,
+    items: main.items,
+    groupsAssessed: groups.length,
+    cleanupSlocSaved,
+    waived,
+    groups,
+  };
+
+  if (writeFiles) {
+    writeJson(path.join(sessionDir, 'quality-summary.json'), summary);
+    fs.writeFileSync(path.join(sessionDir, 'quality-summary.md'), renderSessionQualityMarkdown(summary), 'utf8');
+  }
+
+  return summary;
+}
+
+/**
+ * Compact digest shape stored in `.forge/sessions.jsonl`.
+ * @param {Record<string, any> | null | undefined} summary
+ */
+export function compactQualityDigest(summary) {
+  if (!summary || summary.available !== true) return null;
+  return {
+    netSloc: summary.size?.total?.netSloc ?? 0,
+    addedProdSloc: summary.size?.prod?.addedSloc ?? 0,
+    addedTestSloc: summary.size?.tests?.addedSloc ?? 0,
+    deletedSloc: summary.size?.total?.deletedSloc ?? 0,
+    maxCyclomatic: summary.complexity?.maxCyclomatic ?? 0,
+    duplicatedLines: summary.duplication?.duplicatedLines ?? 0,
+    cleanupSlocSaved: summary.cleanupSlocSaved ?? 0,
+    groupsAssessed: summary.groupsAssessed ?? 0,
+    waived: summary.waived === true,
+  };
+}
+
+/**
+ * Compute current diffHash for a group to verify freshness in `group-close.mjs`.
+ * @param {{ cwd: string, sessionDir: string, session: Record<string, any>, group: string, exclude?: string[] }} opts
+ */
+export function currentGroupDiffHash({ cwd, sessionDir, session, group, exclude = [] }) {
+  const baseCommit = resolveGroupBaseCommit(session, group);
+  if (!baseCommit) return null;
+  const previousFileHashes = collectPreviousGroupFileHashes(cwd, sessionDir, group);
+  return computeDiffHash({ cwd, baseCommit, includeWorktree: true, previousFileHashes, exclude });
+}

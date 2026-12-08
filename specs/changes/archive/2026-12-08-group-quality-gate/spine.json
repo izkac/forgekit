@@ -1,0 +1,33 @@
+{
+  "change": "group-quality-gate",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "quality-gate: diff-scoped size, complexity, duplication, and bloat assessment",
+      "library": "packages/cli/src/quality.mjs (reusing packages/cli/src/debloat/{metrics,loc,classify,areas}.mjs and checkpoint.mjs)",
+      "runtimeOwner": "packages/cli/bin/forge.mjs (`forge quality assess|--worktree|--range|summary`) via packages/cli/src/quality-cli.mjs",
+      "writes": ".forge/sessions/<id>/tasks/<group>/quality.json, quality.md, .forge/sessions/<id>/quality-summary.json, quality-summary.md",
+      "reads": "git diff / git show <base>:<path>, untracked files, brief.md, tasks.md, spine.json, .forge/config.json, .forge/preferences.local.json",
+      "uiConsumer": "implementer REFACTOR self-check, quality-cleaner-prompt.md, task/final/closer reviewer `{QUALITY}` packets, operator reading quality.md / finish summary",
+      "evidence": "packages/cli/src/quality.test.mjs, quality-cli.test.mjs, quality-corpus.test.mjs, scripts/e2e/group-quality-gate.mjs"
+    },
+    {
+      "capability": "quality-gate + gate-fires: pre-commit process gate and config/pace resolution",
+      "library": "packages/cli/src/quality-config.mjs, packages/cli/src/preferences.mjs, packages/cli/src/gate-fires.mjs",
+      "runtimeOwner": "packages/cli/src/group-close.mjs (`forge group close`), packages/cli/src/set-phase.mjs (`forge phase done`), packages/cli/src/review-precheck.mjs (`forge review-precheck`)",
+      "writes": "quality.json waiver/disposition metadata, ~/.forgekit/fleet/gate-fires.jsonl (`group-quality` fires)",
+      "reads": ".forge/config.json, .forge/preferences.local.json, session.json, tasks/<group>/quality.json, verify-runs.jsonl",
+      "uiConsumer": "coordinator closing task groups, `forge fires`, `forge status`, `forge prefs`",
+      "evidence": "packages/cli/src/quality-config.test.mjs, preferences.test.mjs, group-close.test.mjs, gate-fires-sites.test.mjs, scripts/e2e/group-quality-gate.mjs"
+    },
+    {
+      "capability": "session-score: end-of-change quality rollup in scorecard and durable digest",
+      "library": "packages/cli/src/score.mjs, packages/cli/src/ledger.mjs",
+      "runtimeOwner": "`forge score [--write]` and `forge phase done` (`writeSessionScorecard`)",
+      "writes": ".forge/sessions/<id>/scorecard.json, scorecard.md (`## Quality`), .forge/sessions.jsonl (`quality` digest object)",
+      "reads": "session.baseCommit, session.nestedBaseCommits, tasks/<group>/quality.json, git working tree/HEAD",
+      "uiConsumer": "operator reading scorecard.md and finish.md hand-off; future `forge analyze` / fleet trend views",
+      "evidence": "packages/cli/src/score.test.mjs, ledger.test.mjs, scripts/e2e/group-quality-gate.mjs"
+    }
+  ]
+}

@@ -8,7 +8,7 @@ Read and follow [../skills/verification-before-completion/SKILL.md](../skills/ve
 
 ## Required checks
 
-**Order:** audit tier 2 (step 1) → **leftover sweep and its fixes (step 7)** → tier 3 (step 2). The sweep runs before the full test run so its fixes are covered by that one run.
+**Order:** audit tier 2 (step 1) → **leftover sweep (step 7) + session quality rollup (`forge quality assess --session`)** → tier 3 (step 2). Running the leftover sweep and whole-session quality check before the full test run ensures any cleanup edits are covered by that one tier-3 run.
 
 ### 1. Audit tier 2 evidence (per task)
 
