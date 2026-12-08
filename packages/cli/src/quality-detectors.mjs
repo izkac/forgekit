@@ -94,7 +94,8 @@ function controlDepth(f) {
  * Hotspot ratchet: an already-oversized prod function may not grow at all
  * (+1 branch is how 159 became 161); new logic belongs in a helper. Records a
  * `hotspot_growth` act item or a `hotspotsReduced` entry.
- * @returns {boolean} true when `prev` is a prod hotspot (handled here)
+ * @returns {boolean} true when it emitted `hotspot_growth`, which replaces
+ *   `worsened_function`; otherwise the normal worsened check still runs
  */
 function recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced) {
   const isHotspot =
@@ -111,7 +112,9 @@ function recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced) 
       metric: `cyclomatic ${prev.cyclomatic}→${fn.cyclomatic}, SLOC ${prev.sloc}→${fn.sloc}`,
       detail: `Hotspot \`${fn.name}\` grew — move the new logic into a helper`,
     });
-  } else if (diffCyc < 0 || diffSloc < 0) {
+    return true;
+  }
+  if (diffCyc < 0 || diffSloc < 0) {
     hotspotsReduced.push({
       file: rec.entry.path,
       name: fn.name,
@@ -122,7 +125,7 @@ function recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced) 
       afterSloc: fn.sloc,
     });
   }
-  return true;
+  return false;
 }
 
 /**
@@ -200,7 +203,7 @@ export function detectComplexityDelta(records, thresholds) {
             maxFunction = { file: rec.entry.path, name: fn.name, line: fn.line, cyclomatic: fn.cyclomatic };
           }
         }
-        // The ratchet replaces worsened_function for hotspots.
+        // hotspot_growth replaces worsened_function for that function.
         if (recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced)) continue;
         const wasOver =
           prev.cyclomatic >= thresholds.maxCyclomaticActionable ||
@@ -531,20 +534,25 @@ const RS_EXTS = new Set(['.rs']);
 const PY_EXTS = new Set(['.py', '.pyi']);
 /**
  * Suppressions and shortcuts that silence a check instead of satisfying it.
- * `on: 'raw'` patterns live in comments; `'code'` patterns are matched with
- * strings and comments stripped. `note` marks idioms that state their reason.
+ * `on: 'raw'` patterns live in comments, so the comment marker must start the
+ * line or follow whitespace (a quoted `'// eslint-disable'` is not one);
+ * `'code'` patterns are matched with strings and comments stripped. `note`
+ * marks idioms that state their reason.
  */
 const ESCAPE_HATCHES = [
-  { exts: JS_EXTS, on: 'raw', re: /(?:\/\/|\/\*)\s*eslint-disable/, label: 'eslint-disable' },
-  { exts: JS_EXTS, on: 'raw', re: /(?:\/\/|\/\*)\s*@ts-(?:ignore|expect-error)\b/, label: '@ts-ignore / @ts-expect-error' },
+  { exts: JS_EXTS, on: 'raw', re: /(?:^|\s)(?:\/\/|\/\*)\s*eslint-disable/, label: 'eslint-disable' },
+  { exts: JS_EXTS, on: 'raw', re: /(?:^|\s)(?:\/\/|\/\*)\s*@ts-(?:ignore|expect-error)\b/, label: '@ts-ignore / @ts-expect-error' },
   { exts: JS_EXTS, on: 'code', re: /\bas\s+any\b/, label: 'as any' },
   { exts: RS_EXTS, on: 'code', re: /#!?\[allow\(/, label: '#[allow(...)]' },
   { exts: RS_EXTS, on: 'code', re: /\.unwrap\(\)/, label: '.unwrap()' },
   { exts: RS_EXTS, on: 'code', re: /\.expect\(/, label: '.expect("…")', note: true },
-  { exts: PY_EXTS, on: 'raw', re: /#\s*type:\s*ignore\b/, label: '# type: ignore' },
-  { exts: PY_EXTS, on: 'raw', re: /#\s*noqa\b/, label: '# noqa' },
+  { exts: PY_EXTS, on: 'raw', re: /(?:^|\s)#\s*type:\s*ignore\b/, label: '# type: ignore' },
+  { exts: PY_EXTS, on: 'raw', re: /(?:^|\s)#\s*noqa\b/, label: '# noqa' },
 ];
-const JUSTIFIED_RE = /\b(?:why|reason|SAFETY)\s*:/i;
+/** A `why:` / `reason:` / `SAFETY:` justification inside a comment (not `reason: string` in code). */
+const JUSTIFIED_RE = /(?:\/\/|\/\*|#).*\b(?:why|reason|SAFETY)\s*:/i;
+/** A catch whose block opens at line end (`catch (e) {` with no comment after it). */
+const CATCH_OPEN_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*$/;
 const ESLINT_REASON_RE = /eslint-disable.*\s--\s+\S/;
 const RUST_TEST_MODULE_RE = /^\s*#\[cfg\(test\)\]/;
 
@@ -589,7 +597,8 @@ function rustTestStart(lines, ext) {
 function shortcutItems(rec, lines, idx, cleaned, testStart) {
   const out = [];
   const raw = lines[idx];
-  if (EMPTY_CATCH_RE.test(cleaned)) {
+  const emptyNextLine = CATCH_OPEN_RE.test(raw) && lines[idx + 1]?.trim() === '}';
+  if (EMPTY_CATCH_RE.test(cleaned) || emptyNextLine) {
     out.push(makeItem('act', 'empty_catch', rec.entry.path, idx + 1, 'empty catch', 'Swallowed error in empty catch block'));
   }
   const hatch = idx < testStart ? escapeHatchOnLine(raw, cleaned, lines[idx - 1] ?? '', rec.ext) : null;

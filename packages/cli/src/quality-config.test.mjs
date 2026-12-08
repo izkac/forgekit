@@ -155,4 +155,5 @@ test('hotspot thresholds default and are configurable', async () => {
     [cfg.thresholds.hotspotCyclomatic, cfg.thresholds.hotspotSloc, cfg.thresholds.hotspotGrowthSloc],
     [30, 150, 5],
   );
+  fs.rmSync(dir, { recursive: true, force: true });
 });

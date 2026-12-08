@@ -765,3 +765,49 @@ test('a catch that explains itself, or one in a test file, is not an act empty_c
   const catches = report.items.filter((i) => i.kind === 'empty_catch');
   assert.deepEqual(catches, [], 'a commented catch is not empty; test files are not scanned for it');
 });
+
+test('review round 1: justification must be a comment, multi-line empty catch is act, quoted directives are not hatches', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/keep.mjs', 'export const keep = 1;\n');
+  const base = commitAll(dir, 'base');
+  writeRel(
+    dir,
+    'src/run.ts',
+    [
+      'export function run(reason: string) {',
+      '  // eslint-disable-next-line no-console',
+      '  console.info(reason);',
+      '  const s = `// eslint-disable-next-line no-console`;',
+      '  try { JSON.parse(s); } catch (err) {',
+      '  }',
+      '  try { JSON.parse(s); } catch (err) {',
+      '    // why: malformed input is expected here',
+      '  }',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  const hatches = report.items.filter((i) => i.kind === 'escape_hatch');
+  assert.equal(hatches.find((i) => i.line === 2)?.bucket, 'act', '`reason:` in code above is not a justification');
+  assert.equal(hatches.find((i) => i.line === 4), undefined, 'a directive quoted in a string is not a hatch');
+  const catches = report.items.filter((i) => i.kind === 'empty_catch');
+  assert.deepEqual(catches.map((i) => [i.line, i.bucket]), [[5, 'act']], 'multi-line empty catch is act; a commented one is not');
+});
+
+test('review round 1: a hotspot that did not grow still gets worsened_function for deeper nesting', () => {
+  const dir = makeTempRepo();
+  const flat = jsFunction('hot', 44);
+  writeRel(dir, 'src/hot.mjs', `${flat}\n`);
+  const base = commitAll(dir, 'base');
+  // Same branch count, fewer SLOC, but four flat branches now nest four deep.
+  const nested = flat.replace(
+    '  if (x === 0) return 0;\n  if (x === 1) return 1;\n  if (x === 2) return 2;\n  if (x === 3) return 3;',
+    '  if (x === 0) { if (x === 1) { if (x === 2) { if (x === 3) { return 3; } } } }',
+  );
+  assert.notEqual(nested, flat);
+  writeRel(dir, 'src/hot.mjs', `${nested}\n`);
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  assert.equal(report.items.filter((i) => i.kind === 'hotspot_growth').length, 0);
+  assert.ok(report.items.some((i) => i.kind === 'worsened_function' && /hot/.test(i.detail)), JSON.stringify(report.items));
+});
