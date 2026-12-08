@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.3.73 — 2026-12-08
+
+- **Pre-review group quality gate & change-size rollup (`forge quality`).**
+  - Added deterministic, zero-dependency `forge quality` CLI (`assess --group`, `assess --session`, `summary`, `--worktree`, `--range`) measuring diff-scoped SLOC split (`prod`/`tests`/`docs`/`config`), base-vs-head function complexity deltas, intra-diff and diff-vs-repo duplication, dead new private helpers/files, commented-out code, debug output, unregistered TODOs, test hygiene, and advisory `note` signals (`oversized_group`, `new_dependency`, `high_fanout`, `extreme_test_ratio`, `scope_creep_file`, `single_use_abstraction`, `secret_smoke`).
+  - Wired `group-quality` process gate into `forge group close` before checkpoint commits: enforces a fresh quality assessment (`diffHash`), requires a recorded disposition (`applied`, `reverted`, `report-only`, `none-needed`, or `--quality-waived "<reason>"`), requires a newer green `--scope group` test stamp after `applied` cleanup, logs `group-quality` gate fires, and honors the project `quality.enabled: false` hard kill switch and pace-scaled `quality.cleanup` presets (`auto` / `report-only` / `off`).
+  - Added before→after cleanup deltas (`prodSlocSaved`, `duplicatedLinesSaved`), nested-repo folding, ungraded `## Quality` scorecard sections, `sessions.jsonl` quality digests, `forge review-precheck` / `forge status` surfacing, cleaner prompt (`skills/forge/subagents/quality-cleaner-prompt.md`), and end-to-end product-loop test (`scripts/e2e/group-quality-gate.mjs`).
+- **Large-repo speed & Rust/TS detector calibration.**
+  - Reused a single `git ls-files` listing, added `firstNorm` pre-filtering for diff-vs-repo SHA-1 window matching, and switched external reference checks to streaming file-by-file scans with early exit (~1.8–2.4× faster on 6k–14k-file repos).
+  - Recognized Rust `mod <stem>;` / `::<stem>` / `build.rs` in `dead_new_file`, classified `*_tests.rs` and `*-testkit` as `tests`, ignored non-code `evidence/` / `snapshots/` / `*.snap` dumps from `config` SLOC, required meaningful complexity/SLOC growth on already-over-threshold `worsened_function` edits, demoted test-file `duplicate_intra_diff` to `note`, and excluded Playwright `test.setTimeout(...)` and `requestAnimationFrame` stubs from `sleep in test`.
+
 ## 0.3.72 — 2026-12-06
 
 - **npm package README & search metadata.** Rewrote `packages/cli/README.md` (shown on npmjs.com) to document all 5 CLIs (`forgekit`, `forge`, `review`, `debloat`, `test-optimize`), all 7 skills, all 8 supported agent harnesses (including Antigravity), polyglot Rust/Go/Python/JS support, and doc links, and expanded `packages/cli/package.json` `keywords` for npm search discoverability.
