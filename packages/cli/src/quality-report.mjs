@@ -474,6 +474,37 @@ export function listGroupQualityReports(sessionDir) {
 
 const VERDICT_RANK = { clean: 0, note: 1, act: 2 };
 
+/**
+ * Act items a group's gate found (initial report), shipped (active report) and
+ * fixed by cleanup (only when re-assessed), with shipped counted by disposition.
+ * @param {Record<string, any>} report
+ */
+function groupActOutcome(report) {
+  const acts = (r) => (r?.items ?? []).filter((i) => i.bucket === 'act').length;
+  const actFound = acts(report);
+  const actShipped = acts(report.after ?? report);
+  const actFixed = report.after ? Math.max(0, actFound - actShipped) : 0;
+  const shippedBy = actShipped ? { [report.disposition?.status ?? 'none']: actShipped } : {};
+  return { actFound, actFixed, actShipped, shippedBy };
+}
+
+/** The four act-outcome fields of a summary, defaulted for summaries written before them. */
+function actOutcomeOf({ actFound = 0, actFixed = 0, actShipped = 0, shippedBy = {} }) {
+  return { actFound, actFixed, actShipped, shippedBy };
+}
+
+/** Sum group act outcomes into session totals. */
+function totalActOutcome(groups) {
+  const total = { actFound: 0, actFixed: 0, actShipped: 0, shippedBy: {} };
+  for (const g of groups) {
+    total.actFound += g.actFound;
+    total.actFixed += g.actFixed;
+    total.actShipped += g.actShipped;
+    for (const [k, n] of Object.entries(g.shippedBy)) total.shippedBy[k] = (total.shippedBy[k] ?? 0) + n;
+  }
+  return total;
+}
+
 /** Count act items by kind: `{ worsened_function: 4, duplicate_intra_diff: 2 }`. */
 function actKinds(items) {
   /** @type {Record<string, number>} */
@@ -667,6 +698,7 @@ export function summarizeSessionQuality(opts) {
       actCount: (active.items ?? []).filter((i) => i.bucket === 'act').length,
       disposition: report.disposition?.status ?? null,
       cleanupSlocSaved: saved,
+      ...groupActOutcome(report),
     });
   }
 
@@ -684,6 +716,7 @@ export function summarizeSessionQuality(opts) {
     groupsAssessed: groups.length,
     cleanupSlocSaved,
     waived,
+    ...totalActOutcome(groups),
     groups,
   };
 
@@ -711,6 +744,7 @@ export function compactQualityDigest(summary) {
     cleanupSlocSaved: summary.cleanupSlocSaved ?? 0,
     groupsAssessed: summary.groupsAssessed ?? 0,
     waived: summary.waived === true,
+    ...actOutcomeOf(summary),
   };
 }
 

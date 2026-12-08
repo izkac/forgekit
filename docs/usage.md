@@ -1196,7 +1196,8 @@ forge checkpoint --range --last   # {DIFF_RANGE} for the group reviewer
 forge finding add "smoke suite race is never fixed" --kind bug --severity major --change fix-e2e-race
 forge finding list                # open bugs by default; --all-kinds for the rest (also in forge status)
 # Findings rules: fix beats file; kind+severity required; re-check dependents on resolve; corpus before narrowing heuristics
-forge fleet report                # cross-project trend (scores, reviews, carried debt)
+forge fleet report                # cross-project trend (scores, reviews, carried debt, `q <found>→fixed→shipped` act items)
+forge quality context --files src/a.mjs --text "<task>"   # implementer brief: code rules, hotspots, reuse candidates
 forge e2e run --repeat 5 --record-baseline   # is the harness baseline actually zero?
 forge spine init && forge spine check
 forge e2e init && forge e2e run && forge e2e check
