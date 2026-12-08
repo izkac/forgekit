@@ -1,0 +1,347 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+import {
+  assessRange,
+  classifyQualityBucket,
+  computeDiffHash,
+  parseAddedLineRanges,
+} from './quality.mjs';
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function makeTempRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-quality-'));
+  git(dir, ['init']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test User']);
+  return dir;
+}
+
+function writeRel(dir, rel, content) {
+  const full = path.join(dir, ...rel.split('/'));
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+}
+
+function commitAll(dir, message) {
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '-m', message]);
+  return git(dir, ['rev-parse', 'HEAD']);
+}
+
+test('classifyQualityBucket splits prod, tests, docs, config, and ignores lockfiles', () => {
+  assert.equal(classifyQualityBucket('src/app.mjs'), 'prod');
+  assert.equal(classifyQualityBucket('src/app.test.mjs'), 'tests');
+  assert.equal(classifyQualityBucket('README.md'), 'docs');
+  assert.equal(classifyQualityBucket('docs/guide.mdx'), 'docs');
+  assert.equal(classifyQualityBucket('package.json'), 'config');
+  assert.equal(classifyQualityBucket('.github/workflows/ci.yml'), 'config');
+  assert.equal(classifyQualityBucket('package-lock.json'), 'ignored');
+  assert.equal(classifyQualityBucket('dist/bundle.min.js'), 'ignored');
+});
+
+test('parseAddedLineRanges extracts added 1-based line intervals from git diff -U0 output', () => {
+  const diff = [
+    'diff --git a/src/a.mjs b/src/a.mjs',
+    '--- a/src/a.mjs',
+    '+++ b/src/a.mjs',
+    '@@ -3,0 +4,3 @@',
+    '+const a = 1;',
+    '+const b = 2;',
+    '+const c = 3;',
+    '@@ -10,2 +13 @@',
+    '-old1',
+    '-old2',
+    '+new1',
+    '@@ -20,2 +22,0 @@',
+    '-removed1',
+    '-removed2',
+  ].join('\n');
+  assert.deepEqual(parseAddedLineRanges(diff), [
+    [4, 6],
+    [13, 13],
+  ]);
+});
+
+test('assessRange splits prod/tests/docs/config SLOC, tracks untracked files, and computes deterministic diffHash', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'src/existing.mjs', 'export function keep(x) {\n  return x + 1;\n}\n');
+    writeRel(dir, 'package.json', JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2));
+    const base = commitAll(dir, 'initial');
+
+    // Modify prod, add untracked prod + test + doc + lockfile
+    writeRel(
+      dir,
+      'src/existing.mjs',
+      '// comment\nexport function keep(x) {\n  const y = x + 1;\n  return y * 2;\n}\n',
+    );
+    writeRel(dir, 'src/new-mod.mjs', 'export function add(a, b) {\n  return a + b;\n}\n');
+    writeRel(
+      dir,
+      'src/new-mod.test.mjs',
+      'import assert from "node:assert/strict";\nimport { add } from "./new-mod.mjs";\nassert.equal(add(1, 2), 3);\n',
+    );
+    writeRel(dir, 'README.md', '# Demo\n\nLine one.\n');
+    writeRel(dir, 'package-lock.json', '{\n  "lockfileVersion": 3\n}\n');
+
+    const first = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    const second = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+
+    assert.equal(first.available, true);
+    assert.equal(first.size.prod.addedSloc > 0, true);
+    assert.equal(first.size.tests.addedSloc, 3);
+    assert.equal(first.size.docs.addedSloc, 2);
+    assert.equal(first.size.files.newFiles.includes('src/new-mod.mjs'), true);
+    assert.equal(first.size.files.newFiles.includes('src/new-mod.test.mjs'), true);
+    assert.equal(first.size.files.ignored.includes('package-lock.json'), true);
+    assert.ok(first.size.testToProdRatio > 0);
+    assert.equal(first.diffHash, second.diffHash);
+    assert.ok(first.fileHashes['src/new-mod.mjs']);
+
+    // Mutating an untracked file changes diffHash
+    writeRel(dir, 'src/new-mod.mjs', 'export function add(a, b) {\n  return a + b + 1;\n}\n');
+    const third = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.notEqual(third.diffHash, first.diffHash);
+    assert.equal(computeDiffHash({ cwd: dir, baseCommit: base, includeWorktree: true }), third.diffHash);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assessRange detects files crossing 400 SLOC and manifest-gated new direct dependencies', () => {
+  const dir = makeTempRepo();
+  try {
+    const baseLines = Array.from({ length: 395 }, (_, i) => `const v${i} = ${i};`).join('\n') + '\n';
+    writeRel(dir, 'src/growing.mjs', baseLines);
+    writeRel(
+      dir,
+      'package.json',
+      JSON.stringify({ name: 'demo', version: '1.0.0', dependencies: { existing: '1.0.0' } }, null, 2),
+    );
+    const base = commitAll(dir, 'base');
+
+    const extra = Array.from({ length: 12 }, (_, i) => `const extra${i} = ${i};`).join('\n') + '\n';
+    writeRel(dir, 'src/growing.mjs', baseLines + extra);
+    writeRel(
+      dir,
+      'package.json',
+      JSON.stringify(
+        {
+          name: 'demo',
+          version: '1.0.0',
+          dependencies: { existing: '1.0.0', 'tiny-pkg': '1.0.0' },
+        },
+        null,
+        2,
+      ),
+    );
+    writeRel(
+      dir,
+      'node_modules/tiny-pkg/package.json',
+      JSON.stringify({ name: 'tiny-pkg', version: '1.0.0' }),
+    );
+    writeRel(dir, 'node_modules/tiny-pkg/index.js', 'export const x = 1;\nexport const y = 2;\n');
+    const head = commitAll(dir, 'grow and add dep');
+
+    const report = assessRange({ cwd: dir, baseCommit: base, headCommit: head });
+    assert.equal(report.size.crossedOversizedFiles.length, 1);
+    assert.equal(report.size.crossedOversizedFiles[0].file, 'src/growing.mjs');
+    assert.equal(report.size.crossedOversizedFiles[0].beforeSloc, 395);
+    assert.equal(report.size.crossedOversizedFiles[0].afterSloc, 407);
+    assert.deepEqual(report.size.newDeps.added, ['tiny-pkg']);
+    assert.equal(report.size.newDeps.manifestChanged, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assessRange skips previously hashed unchanged files when excludeFileHashes is passed', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'src/a.mjs', 'export const a = 1;\n');
+    const base = commitAll(dir, 'base');
+
+    writeRel(dir, 'src/g1.mjs', 'export const g1 = 1;\nexport const g2 = 2;\n');
+    const group1 = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.equal(group1.size.prod.addedSloc, 2);
+
+    // Group 2 adds another file while checkpoints are off (same baseCommit)
+    writeRel(dir, 'src/g2.mjs', 'export const g3 = 3;\n');
+    const group2 = assessRange({
+      cwd: dir,
+      baseCommit: base,
+      includeWorktree: true,
+      previousFileHashes: group1.fileHashes,
+    });
+    assert.equal(group2.size.prod.addedSloc, 1);
+    assert.deepEqual(group2.size.files.newFiles, ['src/g2.mjs']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('delta complexity ignores pre-existing legacy complexity and flags new/worsened functions', () => {
+  const dir = makeTempRepo();
+  try {
+    const legacyBranches = Array.from({ length: 18 }, (_, i) => `  if (x === ${i}) return ${i};`).join('\n');
+    const legacyFile = `export function legacyMess(x) {\n${legacyBranches}\n  return -1;\n}\n`;
+    writeRel(dir, 'src/legacy.mjs', legacyFile);
+    const base = commitAll(dir, 'legacy base');
+
+    // Add a clean 3-line helper to the legacy file — should NOT blame legacyMess
+    writeRel(dir, 'src/legacy.mjs', `${legacyFile}\nexport function tidy(v) {\n  return v + 1;\n}\n`);
+    const cleanReport = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.equal(cleanReport.complexity.newOverThreshold.length, 0);
+    assert.equal(cleanReport.complexity.worsenedFunctions.length, 0);
+    assert.equal(cleanReport.items.some((i) => i.detail.includes('legacyMess')), false);
+
+    // Now add a genuinely complex new function (cyclomatic >= 15)
+    const complexBranches = Array.from({ length: 16 }, (_, i) => `  if (a === ${i}) return ${i};`).join('\n');
+    writeRel(dir, 'src/new-complex.mjs', `export function gnarly(a) {\n${complexBranches}\n  return 0;\n}\n`);
+    const complexReport = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.equal(complexReport.complexity.newOverThreshold.length, 1);
+    assert.equal(complexReport.complexity.newOverThreshold[0].name, 'gnarly');
+    assert.ok(complexReport.complexity.deltaCyclomatic >= 16);
+    assert.equal(complexReport.verdict, 'act');
+    assert.ok(complexReport.items.some((i) => i.bucket === 'act' && i.kind === 'complex_function' && i.id.startsWith('Q-')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('duplication detects intra-diff clones and diff-vs-repo clones overlapping added lines', () => {
+  const dir = makeTempRepo();
+  try {
+    const helperBlock = [
+      'export function formatInvoice(order) {',
+      '  const subtotal = order.items.reduce((s, x) => s + x.price * x.qty, 0);',
+      '  const tax = Math.round(subtotal * 0.22);',
+      '  const shipping = subtotal > 100 ? 0 : 12;',
+      '  const discount = order.coupon ? Math.min(subtotal, order.coupon) : 0;',
+      '  const total = subtotal + tax + shipping - discount;',
+      '  return { subtotal, tax, shipping, discount, total };',
+      '}',
+    ].join('\n');
+    writeRel(dir, 'src/existing-helper.mjs', `${helperBlock}\n`);
+    const base = commitAll(dir, 'base with helper');
+
+    // Duplicate the existing repo block inside a new file
+    writeRel(
+      dir,
+      'src/copy.mjs',
+      helperBlock.replace('formatInvoice', 'computeReceipt') + '\n',
+    );
+
+    const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.equal(report.verdict, 'act');
+    assert.ok(report.duplication.vsRepo.length >= 1);
+    assert.ok(report.items.some((i) => i.bucket === 'act' && i.kind === 'duplicate_vs_repo'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bloat detectors flag debug prints, commented code, unregistered TODOs, dead private helpers, and test hygiene', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'package.json', JSON.stringify({ name: 'demo', main: 'src/index.mjs' }, null, 2));
+    writeRel(dir, 'src/index.mjs', 'export const ok = true;\n');
+    const base = commitAll(dir, 'base');
+
+    writeRel(
+      dir,
+      'src/feature.mjs',
+      [
+        'function unusedPrivateHelper(v) {',
+        '  return v * 2;',
+        '}',
+        'export function runFeature(x) {',
+        '  console.log("debug", x);',
+        '  // const deadLine = x + 1;',
+        '  // TODO: unregistered follow-up',
+        '  // TODO: deferred item tracked in deferrals',
+        '  return x + 1;',
+        '}',
+      ].join('\n') + '\n',
+    );
+    writeRel(
+      dir,
+      'src/feature.test.mjs',
+      [
+        'import test from "node:test";',
+        'test.skip("skipped case", () => {',
+        '  setTimeout(() => {}, 50);',
+        '});',
+      ].join('\n') + '\n',
+    );
+
+    const report = assessRange({
+      cwd: dir,
+      baseCommit: base,
+      includeWorktree: true,
+      knownDeferrals: ['deferred item tracked in deferrals'],
+      plannedFiles: ['src/feature.mjs', 'src/feature.test.mjs'],
+    });
+    assert.equal(report.verdict, 'act');
+    const kinds = new Set(report.items.filter((i) => i.bucket === 'act').map((i) => i.kind));
+    assert.ok(kinds.has('debug_output'));
+    assert.ok(kinds.has('commented_code'));
+    assert.ok(kinds.has('unregistered_todo'));
+    assert.ok(kinds.has('dead_new_symbol'));
+    assert.ok(kinds.has('test_hygiene'));
+
+    // Only the unregistered TODO should be flagged, not the deferred one
+    const todoItems = report.items.filter((i) => i.kind === 'unregistered_todo');
+    assert.equal(todoItems.length, 1);
+    assert.match(todoItems[0].detail, /unregistered follow-up/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('note checks flag scope-creep files, single-use wrappers, new exports, empty catch, and smoke secret patterns', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'src/planned.mjs', 'export function baseFn(x) { return x; }\n');
+    const base = commitAll(dir, 'base');
+
+    writeRel(
+      dir,
+      'src/planned.mjs',
+      [
+        'export function baseFn(x) { return x; }',
+        'export function thinWrapper(x) {',
+        '  return baseFn(x);',
+        '}',
+        'export function safeRun(fn) {',
+        '  try { return fn(); } catch {}',
+        '}',
+        'export const TOKEN = "ghp_1234567890abcdefghij1234567890abcd";',
+      ].join('\n') + '\n',
+    );
+    writeRel(dir, 'src/unplanned.mjs', 'export const extra = 1;\n');
+
+    const report = assessRange({
+      cwd: dir,
+      baseCommit: base,
+      includeWorktree: true,
+      plannedFiles: ['src/planned.mjs'],
+    });
+    const noteKinds = new Set(report.items.filter((i) => i.bucket === 'note').map((i) => i.kind));
+    assert.ok(noteKinds.has('scope_creep_file'));
+    assert.ok(noteKinds.has('single_use_abstraction'));
+    assert.ok(noteKinds.has('empty_catch'));
+    assert.ok(noteKinds.has('secret_smoke'));
+    assert.ok(noteKinds.has('new_public_export'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
