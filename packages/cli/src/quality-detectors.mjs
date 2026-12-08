@@ -86,6 +86,9 @@ function parseClusterLoc(loc) {
 export function detectComplexityDelta(records, thresholds) {
   let deltaCyclomatic = 0;
   let maxCyclomatic = 0;
+  /** Owner of `maxCyclomatic`: can be a function not flagged (already over, grew by 1). */
+  /** @type {{ file: string, name: string, line: number, cyclomatic: number } | null} */
+  let maxFunction = null;
   /** @type {Array<{ file: string, name: string, line: number, cyclomatic: number, sloc: number, maxDepth: number }>} */
   const newOverThreshold = [];
   /** @type {Array<{ file: string, name: string, line: number, beforeCyclomatic: number, afterCyclomatic: number, beforeSloc: number, afterSloc: number, beforeDepth: number, afterDepth: number }>} */
@@ -110,11 +113,18 @@ export function detectComplexityDelta(records, thresholds) {
       const prev = baseByName.get(fn.name);
       // `analyzeFileComplexity` counts the function's own opening `{` as depth 1;
       // bodyDepth measures true control-flow nesting inside the function body.
-      const bodyDepth = Math.max(0, fn.max_depth - 1);
-      const prevBodyDepth = prev ? Math.max(0, prev.max_depth - 1) : 0;
+      // Braces also nest for data literals (`json!({ [ { … } ] })`) and plain
+      // blocks; each real control level adds a branch, so cap by branch count.
+      // ponytail: brace-depth heuristic; a parser-backed depth would be exact.
+      const controlDepth = (f) => Math.min(Math.max(0, f.max_depth - 1), Math.max(0, f.cyclomatic - 1));
+      const bodyDepth = controlDepth(fn);
+      const prevBodyDepth = prev ? controlDepth(prev) : 0;
       if (!prev) {
         deltaCyclomatic += fn.cyclomatic;
-        if (fn.cyclomatic > maxCyclomatic) maxCyclomatic = fn.cyclomatic;
+        if (fn.cyclomatic > maxCyclomatic) {
+          maxCyclomatic = fn.cyclomatic;
+          maxFunction = { file: rec.entry.path, name: fn.name, line: fn.line, cyclomatic: fn.cyclomatic };
+        }
         const overCyc = fn.cyclomatic >= thresholds.maxCyclomaticActionable;
         const overSloc = fn.sloc > thresholds.longFunctionSloc;
         const overDepth = bodyDepth >= thresholds.maxNestingDepth;
@@ -142,7 +152,10 @@ export function detectComplexityDelta(records, thresholds) {
         const diffDepth = bodyDepth - prevBodyDepth;
         if (diffCyc > 0) {
           deltaCyclomatic += diffCyc;
-          if (fn.cyclomatic > maxCyclomatic) maxCyclomatic = fn.cyclomatic;
+          if (fn.cyclomatic > maxCyclomatic) {
+            maxCyclomatic = fn.cyclomatic;
+            maxFunction = { file: rec.entry.path, name: fn.name, line: fn.line, cyclomatic: fn.cyclomatic };
+          }
         }
         const wasOver =
           prev.cyclomatic >= thresholds.maxCyclomaticActionable ||
@@ -198,6 +211,7 @@ export function detectComplexityDelta(records, thresholds) {
     complexity: {
       deltaCyclomatic,
       maxCyclomatic,
+      maxFunction,
       newOverThreshold,
       worsenedFunctions,
       fanoutAlerts,

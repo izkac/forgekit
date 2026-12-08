@@ -584,7 +584,16 @@ forge fleet view <session>              # detail; --transcript N tails the
 forge fleet send <session> "message"    # delivered on the session's next turn
 forge fleet send --all "status report"  # broadcast
 forge fleet sync      # re-register every session under this project's .forge/
+forge fleet backfill  # measure quality for finished sessions that predate the group gate
 ```
+
+CODE, TESTS, CX and QUALITY come from the group quality reports already on disk
+(no scan per refresh): net SLOC added in code and in tests, Δcyclomatic / max function
+complexity, and the latest group's verdict (`fix…` = cleanup pending,
+`−N` = SLOC removed by cleanup). A group still waiting on cleanup gets a
+`!` line under the table with its issue counts. Values appear once the
+first group closes; `fleet view` lists every group and the most complex
+functions.
 
 `<session>` matches by slug, session id, or project name (must be unique).
 

@@ -199,6 +199,49 @@ test('fleet CLI: send queues, list --json reports pending-capable entries', () =
   assert.equal(pending[0].text, 'ship it');
 });
 
+test('fleet list sums group quality reports and flags the latest group awaiting cleanup', () => {
+  const fleetDir = path.join(tmp('fleet-cli-'), 'sessions');
+  const project = tmp('fleet-proj-');
+  const sessionDir = makeProject(project, 's5');
+  const env = { ...process.env, FORGEKIT_FLEET_DIR: fleetDir };
+  registerSessionIn(fleetDir, project, makeSession('s5'));
+  const writeGroup = (group, report) => {
+    fs.mkdirSync(path.join(sessionDir, 'tasks', group), { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'tasks', group, 'quality.json'), JSON.stringify(report));
+  };
+  const measured = (prod, tests, dCc, maxCc, items) => ({
+    available: true,
+    size: { total: { netSloc: prod + tests }, prod: { netSloc: prod }, tests: { netSloc: tests } },
+    complexity: { deltaCyclomatic: dCc, maxCyclomatic: maxCc, newOverThreshold: [], worsenedFunctions: [] },
+    duplication: { duplicatedLines: 0 },
+    items,
+    verdict: items.some((i) => i.bucket === 'act') ? 'act' : 'clean',
+  });
+  // group-01: cleaned up (after + delta), must not be flagged.
+  writeGroup('group-01', {
+    ...measured(600, 300, 40, 12, [{ bucket: 'act', kind: 'complex_function' }]),
+    after: measured(500, 300, 30, 12, []),
+    delta: { totalSlocSaved: 100 },
+    disposition: { status: 'applied' },
+  });
+  // group-02: act, no disposition yet → pending.
+  writeGroup('group-02', {
+    ...measured(250, 150, 8, 21, [
+      { bucket: 'act', kind: 'worsened_function' },
+      { bucket: 'act', kind: 'worsened_function' },
+      { bucket: 'act', kind: 'duplicate_intra_diff' },
+      { bucket: 'note', kind: 'new_public_export' },
+    ]),
+    disposition: null,
+  });
+
+  const out = execFileSync(process.execPath, [FLEET_SCRIPT, 'list'], { env }).toString();
+  const row = out.split('\n').find((l) => l.includes('fixture'));
+  assert.match(row, /\+750\s+\+450\s+\+38\/m21\s+act 3 · fix… · −100/);
+  assert.match(out, /group-02 act — 2× worsened function, 1× duplicate intra diff \(cleanup pending\)/);
+  assert.doesNotMatch(out, /group-01 act/);
+});
+
 /** register via a temp override without clobbering this process's env-based dir */
 function registerSessionIn(fleetDir, project, session) {
   const prev = process.env.FORGEKIT_FLEET_DIR;

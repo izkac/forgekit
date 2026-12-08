@@ -164,7 +164,11 @@ const TASKS_TMPL = `# Tasks
 const SCAFFOLD_LINES = new Set(
   [PROPOSAL_TMPL('<title>', []), DESIGN_TMPL, TASKS_TMPL]
     .flatMap((body) => body.split('\n'))
-    .filter((line) => line.trim() !== ''),
+    .filter((line) => line.trim() !== '')
+    // OpenSpec's design.md template heading: present in nearly every OpenSpec
+    // design, so it flagged them all high-risk. A real migration described in
+    // the body below it still classifies.
+    .concat(['## Migration Plan']),
 );
 
 const SCAFFOLD_CAP_BULLET_RE = /^- `[a-z0-9-]+`: … \(delta: `specs\/[a-z0-9-]+\/spec\.md`\)$/;

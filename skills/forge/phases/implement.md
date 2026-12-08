@@ -205,7 +205,7 @@ where Forge's input tokens go.
    forge quality assess --group <nn>-<slug> --tasks <ids>
    ```
    - Implementers already ran `forge quality --worktree` during their REFACTOR step.
-   - **Fast-path skip** (no fallback cleaner): verdict is `clean`/`note`, docs-only group (`--no-tdd`), added prod SLOC `< minSloc` (30), high-risk group (`pre.highRisk` — report-only), `quality.cleanup` is `report-only`/`off`, or `git.checkpoint` is `off` (no clean rollback point).
+   - **Fast-path skip** (no fallback cleaner): verdict is `clean`/`note`, docs-only group (`--no-tdd`), added prod SLOC `< minSloc` (30), high-risk group (holds a high-risk task line — report-only), `quality.cleanup` is `report-only`/`off`, or `git.checkpoint` is `off` (no clean rollback point).
    - **Conditional fallback cleaner (at most 1 pass):** when `act` items remain and cleanup is eligible, checkpoint the implementer's green state first, dispatch [../subagents/quality-cleaner-prompt.md](../subagents/quality-cleaner-prompt.md) (`--tier fast` for simple removals, `standard` for multi-file merges), re-run group-tier tests (`forge evidence --tier3 --scope group -- <cmd>` — if red, `git restore` to the pre-clean checkpoint and mark `reverted`), and re-run `forge quality assess --group <nn>-<slug>` to record the `before → after` delta.
    - **At a group close, make one call instead of four:**
    ```bash

@@ -187,3 +187,21 @@ test('forge quality assess --session <id> succeeds and idempotent group re-asses
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('groupIsHighRisk: report-only only for the group holding a high-risk task line', async () => {
+  const { groupIsHighRisk } = await import('./quality-cli.mjs');
+  const facts = {
+    highRisk: true, // change-wide: some risk word somewhere in the plan
+    taskGroups: [
+      { number: 1, highRiskTasks: 0 },
+      { number: 2, highRiskTasks: 1 },
+    ],
+  };
+  const session = { slug: 'go-to-search' };
+  assert.equal(groupIsHighRisk(facts, session, '01-durable-store'), false);
+  assert.equal(groupIsHighRisk(facts, session, 'group-02-login'), true);
+  // Unmatched group name → fail closed to the change-wide read.
+  assert.equal(groupIsHighRisk(facts, session, 'cleanup'), true);
+  // A risky slug names the whole change.
+  assert.equal(groupIsHighRisk(facts, { slug: 'oauth-login' }, '01-durable-store'), true);
+});
