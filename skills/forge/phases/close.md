@@ -56,7 +56,7 @@ review, it just fails the gate later.
    Dispatch [../subagents/closer-prompt.md](../subagents/closer-prompt.md) with
    the Task description exactly what the command printed. Fill every
    placeholder: `{PRECHECK}` from `forge review-precheck` (verbatim; exit 1 means
-   fix integrity first), `{DIFF_RANGE}` from `forge checkpoint --range` (whole session;
+   fix integrity first), `{QUALITY_SUMMARY}` from `forge quality summary` (or `quality: off|unavailable`), `{DIFF_RANGE}` from `forge checkpoint --range` (whole session;
    plus untracked files by name), `{TASK_EVIDENCE_TARGETS}` one entry per task,
    `{AFFECTED_TEST_COMMAND}` the narrowest command covering the touched
    workspace(s) (the precheck carries the guard allowances), `{KNOWN_FALSE}` from

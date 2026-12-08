@@ -25,6 +25,8 @@ import { healSessionProgress } from './plan-progress.mjs';
 import { provenFacts } from './proven.mjs';
 import { dispatchBudgetState } from './metrics/dispatches.mjs';
 import { renderShortSummary } from './short-summary.mjs';
+import { resolveQualityConfig } from './quality-config.mjs';
+import { listGroupQualityReports, renderGroupQualityOneLiner } from './quality-report.mjs';
 
 const args = process.argv.slice(2);
 let sessionId = null;
@@ -105,6 +107,25 @@ const dispatches = {
   ...dispatchBudgetState({ sessionDir: dir, cwd: REPO_ROOT }),
   projected: session.dispatchProjected ?? null,
 };
+const qualityCfg = resolveQualityConfig({
+  cwd: REPO_ROOT,
+  forgeDir: FORGE_DIR,
+  session,
+  signalText: session.paceSignal || session.slug || '',
+});
+const quality = {
+  ...qualityCfg,
+  groups: listGroupQualityReports(dir).map(({ group, report }) => {
+    const active = report?.after ?? report;
+    return {
+      group,
+      verdict: active?.verdict ?? null,
+      disposition: report?.disposition?.status ?? null,
+      cleanupSlocSaved: report?.delta?.totalSlocSaved ?? 0,
+      line: renderGroupQualityOneLiner(report),
+    };
+  }),
+};
 
 if (brief) {
   process.stdout.write(renderShortSummary({ health, session, dispatches, pace: pace.resolvedPace, ambiguity }));
@@ -143,6 +164,7 @@ process.stdout.write(
         source: pace.source,
         effective: pace.effective,
       },
+      quality,
       integrity: pace.integrity,
     },
     null,

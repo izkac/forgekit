@@ -15,7 +15,7 @@ jobs/workers) a closed product loop before `forge phase done`. See
 **Skill:** `forge` (Cursor, Claude Code, Codex CLI)  
 **Commands:** `/forge`, `/forge:*` (after `forge init`; Cursor and Claude Code)  
 **Scratch space:** `.forge/` (gitignored except README)  
-**CLI:** `@izkac/forgekit` → `forgekit` (install) · `forge` (workflow) · `review` (standalone deep review)
+**CLI:** `@izkac/forgekit` → `forgekit` (install) · `forge` (workflow, including `forge quality` pre-review diff assessment) · `review` (standalone deep review)
 
 ---
 

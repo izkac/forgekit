@@ -13,10 +13,13 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { loadSession, REPO_ROOT, resolveSessionOrExit } from './lib.mjs';
+import { loadSession, REPO_ROOT, resolveSessionId, resolveSessionOrExit } from './lib.mjs';
 import { assessRange } from './quality.mjs';
+import { resolveQualityConfig } from './quality-config.mjs';
 import {
   assessGroup,
+  collectPreviousGroupFileHashes,
+  gatherSessionContext,
   renderGroupQualityMarkdown,
   renderGroupQualityOneLiner,
   renderSessionQualityMarkdown,
@@ -92,16 +95,16 @@ function splitRange(range) {
   return { baseCommit, headCommit };
 }
 
-function emitFormatted(report, opts, extraActLines = false) {
+function emitFormatted(report, opts, listItems = false) {
   if (opts.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else if (opts.md) {
     process.stdout.write(renderGroupQualityMarkdown(report));
   } else {
     process.stdout.write(`${renderGroupQualityOneLiner(report)}\n`);
-    if (extraActLines) {
-      for (const item of (report.items ?? []).filter((x) => x.bucket === 'act')) {
-        process.stdout.write(`  [act] ${item.id} ${item.file}:${item.line} — ${item.detail}\n`);
+    if (listItems) {
+      for (const item of report.items ?? []) {
+        process.stdout.write(`  [${item.bucket}] ${item.id} ${item.file}:${item.line} — ${item.detail}\n`);
       }
     }
   }
@@ -135,17 +138,36 @@ function runCli() {
     process.exit(0);
   }
 
-  // 2. Implementer self-check `--worktree`
+  // 2. Implementer self-check `--worktree` (works with or without an active Forge session)
   if (opts.worktree) {
     let baseCommit = 'HEAD';
+    let session = null;
+    let sessionDir = null;
     try {
-      const sid = resolveSessionOrExit(opts.sessionId, { command: 'forge quality --worktree', strict: false });
-      const { session } = loadSession(sid);
-      baseCommit = resolveGroupBaseCommit(session) ?? 'HEAD';
+      const resolved = resolveSessionId(opts.sessionId);
+      if (resolved?.id) {
+        const loaded = loadSession(resolved.id);
+        session = loaded.session;
+        sessionDir = loaded.dir;
+        baseCommit = resolveGroupBaseCommit(session) ?? 'HEAD';
+      }
     } catch {
       baseCommit = 'HEAD';
     }
-    const report = assessRange({ cwd, baseCommit, includeWorktree: true });
+    const qcfg = resolveQualityConfig({ cwd, session });
+    const ctx = session && sessionDir ? gatherSessionContext({ cwd, sessionDir, session }) : null;
+    const prevHashes = session && sessionDir ? collectPreviousGroupFileHashes(cwd, sessionDir, null) : null;
+    const report = assessRange({
+      cwd,
+      baseCommit,
+      includeWorktree: true,
+      thresholds: qcfg.thresholds,
+      exclude: qcfg.exclude,
+      previousFileHashes: prevHashes,
+      knownDeferrals: ctx?.knownDeferrals,
+      plannedFiles: ctx?.plannedFiles,
+      spineOwners: ctx?.spineOwners,
+    });
     if (!report.available) {
       process.stderr.write(`forge quality: ${report.reason}\n`);
       process.exit(1);
@@ -154,16 +176,22 @@ function runCli() {
     process.exit(0);
   }
 
-  // 3. Session summary (`forge quality summary` or `forge quality assess --session`)
-  if (opts.subcommand === 'summary' || (opts.subcommand === 'assess' && opts.sessionScope && !opts.group)) {
+  // 3. Session summary (`forge quality summary` or `forge quality assess --session [<id>]`)
+  if (
+    opts.subcommand === 'summary' ||
+    (opts.subcommand === 'assess' && !opts.group && (opts.sessionScope || opts.sessionId))
+  ) {
     const sid = resolveSessionOrExit(opts.sessionId, { command: 'forge quality summary', strict: false });
     const { dir: sessionDir, session } = loadSession(sid);
+    const qcfg = resolveQualityConfig({ cwd, session });
     const summary = summarizeSessionQuality({
       cwd,
       sessionDir,
       session,
-      wholeRepoDup: opts.subcommand === 'assess',
+      wholeRepoDup: true,
       writeFiles: true,
+      thresholds: qcfg.thresholds,
+      exclude: qcfg.exclude,
     });
     if (opts.json) {
       process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
@@ -177,12 +205,15 @@ function runCli() {
   if (opts.subcommand === 'assess' && opts.group) {
     const sid = resolveSessionOrExit(opts.sessionId, { command: 'forge quality assess', strict: false });
     const { dir: sessionDir, session } = loadSession(sid);
+    const qcfg = resolveQualityConfig({ cwd, session });
     const { report } = assessGroup({
       cwd,
       sessionDir,
       session,
       group: opts.group,
       tasks: opts.tasks,
+      thresholds: qcfg.thresholds,
+      exclude: qcfg.exclude,
     });
     emitFormatted(report, opts, false);
     process.exit(0);

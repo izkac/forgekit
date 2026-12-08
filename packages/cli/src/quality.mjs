@@ -38,7 +38,7 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   longFunctionSloc: LONG_FUNCTION_SLOC,
   oversizedFileSloc: OVERSIZED_FILE_SLOC,
   highFanoutImports: HIGH_FANOUT_IMPORTS,
-  maxNestingDepth: 6,
+  maxNestingDepth: 4,
   duplicateWindow: DUPLICATE_WINDOW_LINES,
   oversizedGroupProdSloc: 600,
 });
@@ -282,8 +282,10 @@ export function computeDiffHash(opts) {
   const collected = collectChangedEntries(opts);
   if (!collected.ok) return null;
   const prevHashes = opts.previousFileHashes ?? null;
+  const excludeGlobs = Array.isArray(opts.exclude) ? opts.exclude : [];
   const rows = [];
   for (const entry of collected.entries) {
+    if (classifyQualityBucket(entry.path, excludeGlobs) === 'ignored') continue;
     const content = readCurrentContent(opts.cwd, opts.headCommit ?? null, Boolean(opts.includeWorktree), entry);
     const h = hashText(content);
     if (prevHashes && prevHashes[entry.path] === h) continue;
@@ -333,9 +335,10 @@ function computeFileDiffLines(args) {
     };
   }
 
+  const pathArgs = entry.status === 'R' && entry.oldPath ? [entry.oldPath, entry.path] : [entry.path];
   const diffArgs = headCommit && !includeWorktree
-    ? ['diff', '-U0', `${baseCommit}..${headCommit}`, '--', entry.path]
-    : ['diff', '-U0', baseCommit, '--', entry.path];
+    ? ['diff', '-U0', '-M', `${baseCommit}..${headCommit}`, '--', ...pathArgs]
+    : ['diff', '-U0', '-M', baseCommit, '--', ...pathArgs];
   const res = gitRun(cwd, diffArgs);
   const diffText = res.status === 0 ? res.stdout : '';
   const addedRanges = parseAddedLineRanges(diffText);
@@ -409,6 +412,14 @@ function parseManifestDeps(baseName, text) {
       out.add(m[1]);
     }
   }
+  if (baseName === 'pyproject.toml') {
+    const depsBlock = text.match(/dependencies\s*=\s*\[([\s\S]*?)\]/m);
+    if (depsBlock) {
+      for (const m of depsBlock[1].matchAll(/["']([A-Za-z0-9_.-]+)/g)) {
+        out.add(m[1]);
+      }
+    }
+  }
   return out;
 }
 
@@ -420,20 +431,27 @@ function parseManifestDeps(baseName, text) {
 function detectNewDependencies(cwd, records) {
   const manifestRecords = records.filter((r) => MANIFEST_BASENAMES.has(path.posix.basename(r.entry.path)));
   if (manifestRecords.length === 0) {
-    return { manifestChanged: false, added: [], depSloc: null };
+    return { manifestChanged: false, added: [], depSloc: null, manifestFiles: [] };
   }
 
   /** @type {Set<string>} */
   const added = new Set();
   /** @type {Set<string>} */
   const dirs = new Set();
+  /** @type {string[]} */
+  const manifestFiles = [];
   for (const r of manifestRecords) {
     const baseName = path.posix.basename(r.entry.path);
     const before = parseManifestDeps(baseName, r.baseContent);
     const after = parseManifestDeps(baseName, r.headContent);
+    let fileAdded = false;
     for (const dep of after) {
-      if (!before.has(dep)) added.add(dep);
+      if (!before.has(dep)) {
+        added.add(dep);
+        fileAdded = true;
+      }
     }
+    if (fileAdded) manifestFiles.push(r.entry.path);
     const dir = path.posix.dirname(r.entry.path);
     dirs.add(dir === '.' ? '.' : dir);
   }
@@ -449,7 +467,7 @@ function detectNewDependencies(cwd, records) {
     }
   }
 
-  return { manifestChanged: true, added: addedList, depSloc };
+  return { manifestChanged: true, added: addedList, depSloc, manifestFiles };
 }
 
 function emptyBucket() {
@@ -516,17 +534,16 @@ export function assessRange(opts) {
   const records = [];
 
   for (const entry of collected.entries) {
-    const headContent = readCurrentContent(cwd, headCommit, includeWorktree, entry);
-    const h = hashText(headContent);
-    fileHashes[entry.path] = h;
-    if (prevHashes && prevHashes[entry.path] === h) continue;
-    hashRows.push(`${entry.status}:${entry.path}:${h}`);
-
     const bucket = classifyQualityBucket(entry.path, excludeGlobs);
     if (bucket === 'ignored') {
       files.ignored.push(entry.path);
       continue;
     }
+    const headContent = readCurrentContent(cwd, headCommit, includeWorktree, entry);
+    const h = hashText(headContent);
+    fileHashes[entry.path] = h;
+    if (prevHashes && prevHashes[entry.path] === h) continue;
+    hashRows.push(`${entry.status}:${entry.path}:${h}`);
 
     const baseLookup = entry.oldPath ?? entry.path;
     const baseContent = entry.untracked || entry.status === 'A' ? null : readFileAtRef(cwd, baseCommit, baseLookup);

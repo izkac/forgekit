@@ -345,3 +345,86 @@ test('note checks flag scope-creep files, single-use wrappers, new exports, empt
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('diff-vs-repo duplication is not blinded by >=10 pre-existing repo clone clusters', () => {
+  const dir = makeTempRepo();
+  try {
+    // Seed 12 pre-existing duplicate clusters across unrelated files
+    for (let k = 0; k < 12; k += 1) {
+      const body = [
+        `export function preA_${k}(x) {`,
+        `  const p1 = x.a${k} + 1;`,
+        `  const p2 = p1 * 2 + x.b${k};`,
+        `  const p3 = p2 - x.c${k};`,
+        `  const p4 = p3 + x.d${k};`,
+        `  const p5 = p4 * x.e${k};`,
+        `  return { p1, p2, p3, p4, p5 };`,
+        `}`,
+      ].join('\n');
+      writeRel(dir, `src/pre_${k}_a.mjs`, `${body}\n`);
+      writeRel(dir, `src/pre_${k}_b.mjs`, `${body.replace(`preA_${k}`, `preB_${k}`)}\n`);
+    }
+    const targetBlock = [
+      'export function targetLedger(rows) {',
+      '  const cleaned = rows.filter((r) => r.active && r.amount > 0);',
+      '  const gross = cleaned.reduce((sum, r) => sum + r.amount, 0);',
+      '  const fee = Math.round(gross * 0.03);',
+      '  const net = gross - fee;',
+      '  const avg = cleaned.length ? net / cleaned.length : 0;',
+      '  return { count: cleaned.length, gross, fee, net, avg };',
+      '}',
+    ].join('\n');
+    writeRel(dir, 'src/target.mjs', `${targetBlock}\n`);
+    const base = commitAll(dir, 'many pre-existing clones');
+
+    writeRel(dir, 'src/dup-target.mjs', `${targetBlock.replace('targetLedger', 'copyLedger')}\n`);
+    const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.ok(report.duplication.vsRepo.length >= 1, 'must detect diff-vs-repo clone despite >10 repo clones');
+    assert.ok(report.items.some((i) => i.kind === 'duplicate_vs_repo'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('renamed file with 1-line edit reports small delta rather than whole-file added SLOC', () => {
+  const dir = makeTempRepo();
+  try {
+    const body = Array.from({ length: 80 }, (_, i) => `export const item_${i} = ${i};`).join('\n') + '\n';
+    writeRel(dir, 'src/old-name.mjs', body);
+    const base = commitAll(dir, 'original file');
+
+    fs.rmSync(path.join(dir, 'src', 'old-name.mjs'));
+    writeRel(dir, 'src/new-name.mjs', `${body}export const added_one = 999;\n`);
+    const head = commitAll(dir, 'rename + 1 line');
+
+    const report = assessRange({ cwd: dir, baseCommit: base, headCommit: head });
+    assert.equal(report.size.prod.addedSloc, 1);
+    assert.equal(report.size.files.renamed.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bare TODO is never suppressed by unrelated deferrals, and extreme non-zero test:prod ratio emits note', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'src/base.mjs', 'export const a = 1;\n');
+    const base = commitAll(dir, 'base');
+
+    const prodLines = Array.from({ length: 60 }, (_, i) => `export const p${i} = ${i};`).join('\n');
+    writeRel(dir, 'src/big.mjs', `${prodLines}\n// TODO:\n// FIXME: short\n`);
+    writeRel(dir, 'src/big.test.mjs', 'import assert from "node:assert/strict";\nassert.equal(1, 1);\n');
+
+    const report = assessRange({
+      cwd: dir,
+      baseCommit: base,
+      includeWorktree: true,
+      knownDeferrals: ['wire score rollup into ledger'],
+    });
+    const todos = report.items.filter((i) => i.kind === 'unregistered_todo');
+    assert.equal(todos.length, 2, 'bare TODO and unmatched FIXME must both be flagged');
+    assert.ok(report.items.some((i) => i.bucket === 'note' && i.kind === 'extreme_test_ratio'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

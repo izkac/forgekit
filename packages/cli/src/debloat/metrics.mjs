@@ -415,7 +415,7 @@ const ASSERTION_RE =
  * @param {string[]} areaPaths
  * @returns {Set<string>}
  */
-function collectDeclaredEntrypoints(repoRoot, areaPaths) {
+export function collectDeclaredEntrypoints(repoRoot, areaPaths) {
   /** @type {Set<string>} */
   const refs = new Set();
   const dirs = [...new Set(['.', ...areaPaths])];

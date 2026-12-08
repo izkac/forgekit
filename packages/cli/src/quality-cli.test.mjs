@@ -140,3 +140,50 @@ test('forge quality assess --group writes artifacts and records before->after de
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('forge quality --worktree works without an active session and prints both act and note items', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-quality-nosess-'));
+  try {
+    git(dir, ['init']);
+    git(dir, ['config', 'user.email', 'test@example.com']);
+    git(dir, ['config', 'user.name', 'Test']);
+    writeRel(dir, 'src/a.mjs', 'export const a = 1;\n');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-m', 'init']);
+
+    writeRel(dir, 'src/b.mjs', 'export function b(x) {\n  console.log(x);\n  return x;\n}\n');
+    const r = runForge(dir, ['quality', '--worktree']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /\[act\]/);
+    assert.match(r.stdout, /\[note\]/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('forge quality assess --session <id> succeeds and idempotent group re-assess preserves after/delta', () => {
+  const { dir, sessionId, sessionDir } = makeTempForgeRepo();
+  try {
+    writeRel(dir, 'src/x.mjs', 'function dead() { return 1; }\nexport function x(v) { return v + 1; }\n');
+    assert.equal(runForge(dir, ['quality', 'assess', '--group', 'group-01', '--session', sessionId]).status, 0);
+
+    writeRel(dir, 'src/x.mjs', 'export function x(v) { return v + 1; }\n');
+    assert.equal(runForge(dir, ['quality', 'assess', '--group', 'group-01', '--session', sessionId]).status, 0);
+
+    // Third idempotent run with no edits must preserve `after` and `delta`
+    assert.equal(runForge(dir, ['quality', 'assess', '--group', 'group-01', '--session', sessionId]).status, 0);
+    const saved = JSON.parse(fs.readFileSync(path.join(sessionDir, 'tasks', 'group-01', 'quality.json'), 'utf8'));
+    assert.ok(saved.after, 'after snapshot preserved on idempotent re-run');
+    assert.equal(saved.delta.prodSlocSaved, 1);
+    assert.equal(typeof saved.delta.duplicatedLinesSaved, 'number');
+
+    // `forge quality assess --session <id>` works with single --session flag
+    const s = runForge(dir, ['quality', 'assess', '--session', sessionId, '--json']);
+    assert.equal(s.status, 0, s.stderr);
+    const parsed = JSON.parse(s.stdout);
+    assert.equal(parsed.available, true);
+    assert.equal(parsed.cleanupSlocSaved, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

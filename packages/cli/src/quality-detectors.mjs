@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 import {
   SOURCE_EXTENSIONS,
@@ -16,6 +17,7 @@ import {
 } from './debloat/classify.mjs';
 import {
   analyzeFileComplexity,
+  collectDeclaredEntrypoints,
   detectDuplicates,
   stripLiteralsAndLineComments,
 } from './debloat/metrics.mjs';
@@ -104,12 +106,16 @@ export function detectComplexityDelta(records, thresholds) {
 
     for (const fn of headCx.functions) {
       const prev = baseByName.get(fn.name);
+      // `analyzeFileComplexity` counts the function's own opening `{` as depth 1;
+      // bodyDepth measures true control-flow nesting inside the function body.
+      const bodyDepth = Math.max(0, fn.max_depth - 1);
+      const prevBodyDepth = prev ? Math.max(0, prev.max_depth - 1) : 0;
       if (!prev) {
         deltaCyclomatic += fn.cyclomatic;
         if (fn.cyclomatic > maxCyclomatic) maxCyclomatic = fn.cyclomatic;
         const overCyc = fn.cyclomatic >= thresholds.maxCyclomaticActionable;
         const overSloc = fn.sloc > thresholds.longFunctionSloc;
-        const overDepth = fn.max_depth >= thresholds.maxNestingDepth;
+        const overDepth = bodyDepth >= thresholds.maxNestingDepth;
         if (overCyc || overSloc || overDepth) {
           newOverThreshold.push({
             file: rec.entry.path,
@@ -117,14 +123,14 @@ export function detectComplexityDelta(records, thresholds) {
             line: fn.line,
             cyclomatic: fn.cyclomatic,
             sloc: fn.sloc,
-            maxDepth: fn.max_depth,
+            maxDepth: bodyDepth,
           });
           items.push({
             bucket: rec.bucket === 'prod' || overCyc ? 'act' : 'note',
             kind: 'complex_function',
             file: rec.entry.path,
             line: fn.line,
-            metric: `cyclomatic ${fn.cyclomatic}, ${fn.sloc} SLOC, depth ${fn.max_depth}`,
+            metric: `cyclomatic ${fn.cyclomatic}, ${fn.sloc} SLOC, depth ${bodyDepth}`,
             detail: `New function \`${fn.name}\` exceeds threshold`,
           });
         }
@@ -136,7 +142,7 @@ export function detectComplexityDelta(records, thresholds) {
         }
         const grewCyc = fn.cyclomatic >= thresholds.maxCyclomaticActionable && fn.cyclomatic > prev.cyclomatic;
         const grewSloc = fn.sloc > thresholds.longFunctionSloc && fn.sloc > prev.sloc;
-        const grewDepth = fn.max_depth >= thresholds.maxNestingDepth && fn.max_depth > prev.max_depth;
+        const grewDepth = bodyDepth >= thresholds.maxNestingDepth && bodyDepth > prevBodyDepth;
         if (grewCyc || grewSloc || grewDepth) {
           worsenedFunctions.push({
             file: rec.entry.path,
@@ -146,15 +152,15 @@ export function detectComplexityDelta(records, thresholds) {
             afterCyclomatic: fn.cyclomatic,
             beforeSloc: prev.sloc,
             afterSloc: fn.sloc,
-            beforeDepth: prev.max_depth,
-            afterDepth: fn.max_depth,
+            beforeDepth: prevBodyDepth,
+            afterDepth: bodyDepth,
           });
           items.push({
             bucket: rec.bucket === 'prod' ? 'act' : 'note',
             kind: 'worsened_function',
             file: rec.entry.path,
             line: fn.line,
-            metric: `cyclomatic ${prev.cyclomatic}→${fn.cyclomatic}, SLOC ${prev.sloc}→${fn.sloc}, depth ${prev.max_depth}→${fn.max_depth}`,
+            metric: `cyclomatic ${prev.cyclomatic}→${fn.cyclomatic}, SLOC ${prev.sloc}→${fn.sloc}, depth ${prevBodyDepth}→${bodyDepth}`,
             detail: `Modified function \`${fn.name}\` grew past complexity threshold`,
           });
         }
@@ -220,6 +226,87 @@ function makeItem(bucket, kind, file, line, metric, detail) {
  */
 function isAdjacentDuplicate(emitted, file, line, windowSize) {
   return emitted.some((e) => e.file === file && Math.abs(e.line - line) <= windowSize);
+}
+
+/**
+ * Extract normalized rolling-window digests for one source file.
+ * @param {string} content
+ * @param {string} ext
+ * @param {number} windowSize
+ */
+function fileWindowDigests(content, ext, windowSize) {
+  const rawLines = content.split(/\r?\n/);
+  /** @type {Array<{ lineNo: number, norm: string, raw: string }>} */
+  const sig = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const stripped = stripLiteralsAndLineComments(rawLines[i], ext).trim();
+    if (!stripped || /^[{}()[\];,]+$/.test(stripped)) continue;
+    const norm = stripped.replace(/\b\d+(?:\.\d+)?\b/g, '0').replace(/\s+/g, ' ');
+    if (norm.length >= 6) sig.push({ lineNo: i + 1, norm, raw: rawLines[i].trim() });
+  }
+  /** @type {Array<{ digest: string, start: number, end: number, preview: string }>} */
+  const out = [];
+  for (let i = 0; i <= sig.length - windowSize; i += 1) {
+    const slice = sig.slice(i, i + windowSize);
+    const digest = createHash('sha1').update(slice.map((s) => s.norm).join('\n')).digest('hex').slice(0, 16);
+    out.push({ digest, start: slice[0].lineNo, end: slice[windowSize - 1].lineNo, preview: slice[0].raw.slice(0, 90) });
+  }
+  return out;
+}
+
+/**
+ * Match added diff windows directly against repo files without being blinded by
+ * pre-existing repo-vs-repo duplicate clusters.
+ * @param {Array<{ file: string, content: string, ext: string }>} diffItems
+ * @param {Array<{ file: string, content: string, ext: string }>} repoItems
+ * @param {Map<string, Array<[number, number]>>} rangesByFile
+ * @param {number} windowSize
+ */
+function findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize) {
+  /** @type {Map<string, Array<{ file: string, start: number, end: number, preview: string }>>} */
+  const diffIndex = new Map();
+  for (const item of diffItems) {
+    const ranges = rangesByFile.get(item.file) ?? [];
+    for (const w of fileWindowDigests(item.content, item.ext, windowSize)) {
+      if (!overlapsRanges(w.start, w.end, ranges)) continue;
+      const list = diffIndex.get(w.digest);
+      const entry = { file: item.file, start: w.start, end: w.end, preview: w.preview };
+      if (list) list.push(entry);
+      else diffIndex.set(w.digest, [entry]);
+    }
+  }
+  if (diffIndex.size === 0) return [];
+
+  /** @type {Map<string, { inDiff: Array<{ file: string, start: number, end: number, preview: string }>, inRepo: Array<{ file: string, start: number, end: number }> }>} */
+  const matched = new Map();
+  for (const repo of repoItems) {
+    for (const w of fileWindowDigests(repo.content, repo.ext, windowSize)) {
+      const hits = diffIndex.get(w.digest);
+      if (!hits) continue;
+      let rec = matched.get(w.digest);
+      if (!rec) {
+        rec = { inDiff: hits, inRepo: [] };
+        matched.set(w.digest, rec);
+      }
+      if (rec.inRepo.length < 5) rec.inRepo.push({ file: repo.file, start: w.start, end: w.end });
+    }
+  }
+
+  const clusters = [];
+  for (const { inDiff, inRepo } of matched.values()) {
+    clusters.push({
+      inDiff,
+      inRepo,
+      locations: [
+        ...inDiff.slice(0, 2).map((d) => `${d.file}:${d.start}-${d.end}`),
+        ...inRepo.slice(0, 3).map((r) => `${r.file}:${r.start}-${r.end}`),
+      ],
+      lines: windowSize,
+      occurrences: inDiff.length + inRepo.length,
+      preview: inDiff[0].preview,
+    });
+  }
+  return clusters;
 }
 
 /**
@@ -307,26 +394,20 @@ export function detectDiffDuplication(cwd, records, opts) {
         content: /** @type {string} */ (r.headContent),
         ext: r.ext,
       }));
-      const combined = detectDuplicates([...diffItems, ...repoItems], windowSize);
-      for (const c of combined.top_clusters) {
-        const parsed = c.locations.map(parseClusterLoc).filter(Boolean);
-        const inDiff = parsed.filter(
-          (loc) => diffPaths.has(loc.file) && overlapsRanges(loc.start, loc.end, rangesByFile.get(loc.file) ?? []),
-        );
-        const inRepo = parsed.filter((loc) => !diffPaths.has(loc.file));
-        if (inDiff.length === 0 || inRepo.length === 0) continue;
-        if (isAdjacentDuplicate(seenRepo, inDiff[0].file, inDiff[0].start, windowSize)) continue;
-        seenRepo.push({ file: inDiff[0].file, line: inDiff[0].start });
-        vsRepo.push(c);
-        duplicatedLines += inDiff.length * c.lines;
+      const repoClusters = findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize);
+      for (const c of repoClusters) {
+        if (isAdjacentDuplicate(seenRepo, c.inDiff[0].file, c.inDiff[0].start, windowSize)) continue;
+        seenRepo.push({ file: c.inDiff[0].file, line: c.inDiff[0].start });
+        vsRepo.push({ locations: c.locations, lines: c.lines, occurrences: c.occurrences, preview: c.preview });
+        duplicatedLines += c.inDiff.length * c.lines;
         items.push(
           makeItem(
             'act',
             'duplicate_vs_repo',
-            inDiff[0].file,
-            inDiff[0].start,
-            `${c.lines}+ lines matching ${inRepo[0].file}:${inRepo[0].start}`,
-            `Added block duplicates existing code at ${inRepo[0].file}:${inRepo[0].start}-${inRepo[0].end} — consider reusing it`,
+            c.inDiff[0].file,
+            c.inDiff[0].start,
+            `${c.lines}+ lines matching ${c.inRepo[0].file}:${c.inRepo[0].start}`,
+            `Added block duplicates existing code at ${c.inRepo[0].file}:${c.inRepo[0].start}-${c.inRepo[0].end} — consider reusing it`,
           ),
         );
       }
@@ -340,15 +421,18 @@ export function detectDiffDuplication(cwd, records, opts) {
 }
 
 /**
- * Check if a TODO/FIXME line matches a registered deferral or finding phrase.
+ * Check if a stale marker line matches a registered deferral or finding phrase.
+ * Bare markers or tiny suffixes never match.
  * @param {string} lineText
  * @param {string[]} knownDeferrals
  */
 function matchesKnownDeferral(lineText, knownDeferrals) {
   const low = lineText.toLowerCase();
+  const suffix = low.replace(/^.*?\b(?:todo|fixme|hack|xxx)\b[:\s-]*/i, '').trim();
+  if (suffix.length < 6) return false;
   return knownDeferrals.some((d) => {
     const token = String(d || '').trim().toLowerCase();
-    return token.length >= 4 && (low.includes(token) || token.includes(low.replace(/^.*?todo[:\s-]*/i, '').trim()));
+    return token.length >= 6 && (low.includes(token) || token.includes(suffix));
   });
 }
 
@@ -460,32 +544,18 @@ function countWordRefs(text, ident) {
 }
 
 /**
- * Collect package.json declared entrypoints (stem names).
+ * Collect package.json declared entrypoints (stem names) across root and workspaces.
  * @param {string} cwd
  * @returns {Set<string>}
  */
 function readDeclaredEntrypointStems(cwd) {
-  /** @type {Set<string>} */
-  const stems = new Set();
-  const pkgPath = path.join(cwd, 'package.json');
-  if (!fs.existsSync(pkgPath)) return stems;
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    const addVal = (v) => {
-      if (typeof v === 'string') {
-        stems.add(path.posix.basename(toPosix(v)).replace(/\.[^.]+$/, ''));
-      } else if (v && typeof v === 'object') {
-        for (const inner of Object.values(v)) addVal(inner);
-      }
-    };
-    addVal(pkg.main);
-    addVal(pkg.module);
-    addVal(pkg.bin);
-    addVal(pkg.exports);
-  } catch {
-    /* ignore */
-  }
-  return stems;
+  const areaPaths = listRepoFiles(cwd)
+    .filter((rel) => rel === 'package.json' || rel.endsWith('/package.json'))
+    .map((rel) => {
+      const dir = path.posix.dirname(rel);
+      return dir === '.' ? '.' : dir;
+    });
+  return collectDeclaredEntrypoints(cwd, areaPaths.length > 0 ? areaPaths : ['.']);
 }
 
 /**
@@ -633,11 +703,18 @@ export function detectSymbolsAndNotes(cwd, records, opts) {
   }
 
   if (opts.size.newDeps.added.length > 0) {
-    items.push(makeItem('note', 'new_dependency', 'package.json', 1, `${opts.size.newDeps.added.length} new dep(s)`, `Added direct dependency: ${opts.size.newDeps.added.join(', ')}`));
+    const manifestFile = opts.size.newDeps.manifestFiles?.[0] ?? 'package.json';
+    items.push(makeItem('note', 'new_dependency', manifestFile, 1, `${opts.size.newDeps.added.length} new dep(s)`, `Added direct dependency: ${opts.size.newDeps.added.join(', ')}`));
   }
 
   if (opts.size.prod.addedSloc >= 50 && opts.size.tests.addedSloc === 0) {
-    items.push(makeItem('note', 'missing_test_diff', '(group)', 1, `+${opts.size.prod.addedSloc} prod / 0 test SLOC`, 'Significant production code added with zero test SLOC in this diff'));
+    items.push(makeItem('note', 'extreme_test_ratio', '(group)', 1, `+${opts.size.prod.addedSloc} prod / 0 test SLOC`, 'Significant production code added with zero test SLOC in this diff'));
+  } else if (
+    opts.size.prod.addedSloc >= 50 &&
+    opts.size.testToProdRatio !== null &&
+    (opts.size.testToProdRatio < 0.1 || opts.size.testToProdRatio > 5.0)
+  ) {
+    items.push(makeItem('note', 'extreme_test_ratio', '(group)', 1, `test:prod ${opts.size.testToProdRatio}x`, `Extreme test-to-prod ratio (${opts.size.testToProdRatio}x: +${opts.size.tests.addedSloc} test vs +${opts.size.prod.addedSloc} prod SLOC)`));
   }
 
   return items;

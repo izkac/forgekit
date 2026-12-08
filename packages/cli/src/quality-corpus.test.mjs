@@ -48,14 +48,22 @@ test('corpus sanity: forge quality runs cleanly over recent historical forgekit 
   }
 });
 
-test('corpus sanity: TODO detector ignores regex/string literals and only matches comment markers', () => {
-  const res = spawnSync(process.execPath, [FORGE_BIN, 'quality', '--worktree', '--json'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-  });
+test('corpus sanity: TODO detector ignores regex/string literals and shallow helpers stay unflagged on real commit range', () => {
+  const addedSha = execFileSync(
+    'git',
+    ['log', '-n', '1', '--diff-filter=A', '--format=%H', '--', 'packages/cli/src/quality-detectors.mjs'],
+    { cwd: REPO_ROOT, encoding: 'utf8' },
+  ).trim();
+  assert.ok(addedSha, 'expected commit adding quality-detectors.mjs in git history');
+
+  const res = runForgeRange(`${addedSha}^..${addedSha}`);
   assert.equal(res.status, 0, res.stderr);
   const report = JSON.parse(res.stdout);
+  assert.ok(
+    report.size.files.newFiles.includes('packages/cli/src/quality-detectors.mjs'),
+    'commit range must actually scan quality-detectors.mjs (not a vacuous empty diff)',
+  );
+
   const todoHits = report.items.filter(
     (i) => i.kind === 'unregistered_todo' && i.file.endsWith('quality-detectors.mjs'),
   );

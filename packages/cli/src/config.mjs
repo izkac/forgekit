@@ -82,7 +82,7 @@ export function loadProjectConfig(cwd) {
  * @param {{ mergeKeys?: string[], replaceKeys?: string[] }} [opts]
  */
 export function saveProjectConfig(cwd, patch, opts = {}) {
-  const mergeKeys = opts.mergeKeys ?? ['adr', 'plan'];
+  const mergeKeys = opts.mergeKeys ?? ['adr', 'plan', 'quality'];
   const replaceKeys = new Set(opts.replaceKeys ?? []);
   const p = projectConfigPath(cwd);
   fs.mkdirSync(path.dirname(p), { recursive: true });

@@ -62,8 +62,11 @@ export function collectPreviousGroupFileHashes(cwd, sessionDir, currentGroup) {
   if (!fs.existsSync(tasksDir)) return null;
   /** @type {Record<string, string>} */
   const merged = {};
-  for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === currentGroup) continue;
+  const entries = fs
+    .readdirSync(tasksDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && e.name !== currentGroup)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
     const qPath = path.join(tasksDir, entry.name, 'quality.json');
     if (!fs.existsSync(qPath)) continue;
     try {
@@ -82,7 +85,7 @@ export function collectPreviousGroupFileHashes(cwd, sessionDir, currentGroup) {
  * Gather Forge session context (deferrals, findings, spine owners, planned files).
  * @param {{ cwd: string, sessionDir: string, session: Record<string, any>, group?: string | null }} opts
  */
-function gatherSessionContext({ cwd, sessionDir, session, group = null }) {
+export function gatherSessionContext({ cwd, sessionDir, session, group = null }) {
   /** @type {string[]} */
   const knownDeferrals = [];
   try {
@@ -284,12 +287,26 @@ export function assessGroup(opts) {
   }
 
   let report;
-  if (existing && existing.available === true && existing.diffHash !== measured.diffHash) {
+  if (existing && existing.available === true && existing.diffHash === measured.diffHash) {
+    // Idempotent re-run on unchanged diff: preserve initial snapshot, after, and delta.
+    report = {
+      ...existing,
+      ...(opts.disposition ? { disposition: opts.disposition } : {}),
+    };
+  } else if (existing && existing.available === true && existing.diffHash !== measured.diffHash) {
     const actBefore = (existing.items ?? []).filter((i) => i.bucket === 'act').length;
     const actAfter = (measured.items ?? []).filter((i) => i.bucket === 'act').length;
     const prodSlocSaved = Math.max(0, (existing.size?.prod?.addedSloc ?? 0) - (measured.size?.prod?.addedSloc ?? 0));
     const testSlocSaved = Math.max(0, (existing.size?.tests?.addedSloc ?? 0) - (measured.size?.tests?.addedSloc ?? 0));
     const totalSlocSaved = Math.max(0, (existing.size?.total?.addedSloc ?? 0) - (measured.size?.total?.addedSloc ?? 0));
+    const dupBefore = existing.duplication?.duplicatedLines ?? 0;
+    const dupAfter = measured.duplication?.duplicatedLines ?? 0;
+    const duplicatedLinesSaved = Math.max(0, dupBefore - dupAfter);
+    const keepDisposition =
+      opts.disposition ??
+      (measured.verdict === 'act' && existing.disposition?.status === 'none-needed'
+        ? null
+        : existing.disposition ?? (measured.verdict === 'act' ? { status: 'applied', appliedAt: now } : { status: 'applied', appliedAt: now }));
     report = {
       ...existing,
       diffHash: measured.diffHash,
@@ -307,11 +324,13 @@ export function assessGroup(opts) {
         prodSlocSaved,
         testSlocSaved,
         totalSlocSaved,
+        duplicatedLinesSaved,
+        deltaDuplicatedLines: dupAfter - dupBefore,
         deltaCyclomatic: (measured.complexity?.deltaCyclomatic ?? 0) - (existing.complexity?.deltaCyclomatic ?? 0),
         actBefore,
         actAfter,
       },
-      disposition: opts.disposition ?? existing.disposition ?? { status: 'applied', appliedAt: now },
+      disposition: keepDisposition,
     };
   } else {
     const defaultDisposition =
@@ -448,9 +467,23 @@ export function summarizeSessionQuality(opts) {
     main.size.total.addedSloc += sub.size.total.addedSloc;
     main.size.total.deletedSloc += sub.size.total.deletedSloc;
     main.size.total.netSloc += sub.size.total.netSloc;
+    for (const fKey of ['added', 'modified', 'deleted', 'renamed', 'newFiles', 'ignored']) {
+      main.size.files[fKey].push(...sub.size.files[fKey].map((f) => `${toPosix(relRepo)}/${f}`));
+    }
+    main.size.testToProdRatio =
+      main.size.prod.addedSloc > 0
+        ? Number((main.size.tests.addedSloc / main.size.prod.addedSloc).toFixed(2))
+        : null;
     main.complexity.deltaCyclomatic += sub.complexity.deltaCyclomatic;
     main.complexity.maxCyclomatic = Math.max(main.complexity.maxCyclomatic, sub.complexity.maxCyclomatic);
+    main.complexity.newOverThreshold.push(...sub.complexity.newOverThreshold);
+    main.complexity.worsenedFunctions.push(...sub.complexity.worsenedFunctions);
+    main.duplication.intraDiff.push(...sub.duplication.intraDiff);
+    main.duplication.vsRepo.push(...sub.duplication.vsRepo);
     main.duplication.duplicatedLines += sub.duplication.duplicatedLines;
+    main.items.push(...sub.items.map((it) => ({ ...it, file: `${toPosix(relRepo)}/${it.file}` })));
+    if (sub.verdict === 'act') main.verdict = 'act';
+    else if (sub.verdict === 'note' && main.verdict === 'clean') main.verdict = 'note';
   }
 
   const groupReports = listGroupQualityReports(sessionDir);

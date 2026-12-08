@@ -31,6 +31,7 @@ import { reviewCensus } from './review-census.mjs';
 import { reviewEvidence } from './metrics/review-evidence.mjs';
 import { frozenReviewVerdict } from './review-verdict.mjs';
 import { summarizeSessionQuality } from './quality-report.mjs';
+import { resolveQualityConfig } from './quality-config.mjs';
 import {
   appendDeferralLedger,
   appendKnownFalseLedger,
@@ -868,7 +869,18 @@ export function scoreSession(opts) {
 
   let quality;
   try {
-    quality = summarizeSessionQuality({ cwd, sessionDir, session, wholeRepoDup: false, writeFiles: false });
+    const qcfg = resolveQualityConfig({ cwd, forgeDir: path.resolve(sessionDir, '..', '..'), session });
+    quality = qcfg.enabled
+      ? summarizeSessionQuality({
+          cwd,
+          sessionDir,
+          session,
+          wholeRepoDup: false,
+          writeFiles: false,
+          thresholds: qcfg.thresholds,
+          exclude: qcfg.exclude,
+        })
+      : { available: false, reason: 'quality disabled in .forge/config.json' };
   } catch (err) {
     quality = { available: false, reason: err instanceof Error ? err.message : String(err) };
   }
