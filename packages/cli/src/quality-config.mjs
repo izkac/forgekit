@@ -115,6 +115,10 @@ export function resolveQualityConfig(opts) {
     warn,
   );
 
+  const hotspotCyclomatic = parseIntThreshold(proj.hotspotCyclomatic, DEFAULT_THRESHOLDS.hotspotCyclomatic, 2, 'hotspotCyclomatic', warn);
+  const hotspotSloc = parseIntThreshold(proj.hotspotSloc, DEFAULT_THRESHOLDS.hotspotSloc, 10, 'hotspotSloc', warn);
+  const hotspotGrowthSloc = parseIntThreshold(proj.hotspotGrowthSloc, DEFAULT_THRESHOLDS.hotspotGrowthSloc, 1, 'hotspotGrowthSloc', warn);
+
   /** @type {string[]} */
   let exclude = [];
   if (proj.exclude !== undefined) {
@@ -130,6 +134,9 @@ export function resolveQualityConfig(opts) {
     minSloc,
     maxCyclomaticActionable,
     duplicateWindow,
+    hotspotCyclomatic,
+    hotspotSloc,
+    hotspotGrowthSloc,
   };
 
   // Hard project off-switch: local/session prefs cannot resurrect a disabled project gate.

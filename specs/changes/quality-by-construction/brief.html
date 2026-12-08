@@ -1,0 +1,77 @@
+<!-- forge-brief-specs-hash:9cfb988e73f68d71 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quality by construction — operator brief</title>
+<style>
+  body { font: 16px/1.55 system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+  h1 { font-size: 1.6rem; } h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f2f2f2; padding: 0 .25rem; border-radius: 3px; }
+  pre { background: #f6f6f6; padding: .8rem; overflow-x: auto; }
+  td, th { padding: .3rem .6rem; border-bottom: 1px solid #eee; text-align: left; vertical-align: top; }
+</style>
+<script type="module">import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'; mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Quality by construction</h1>
+
+<h2>TL;DR</h2>
+<p>Today Forge checks code quality after an agent has written the code. This change tells the agent the rules and the risky spots <em>before</em> it writes anything, catches two kinds of bad habit the check misses today, and records whether the problems it finds actually get fixed, so you can see if quality improves over time.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Every implementer brief gets a short, fixed list of code rules. The numbers come from the same limits the gate checks, so the brief and the gate can't disagree.</li>
+  <li>The brief also lists the oversized functions in the files the agent is about to edit, with the rule "don't add logic inside these, put it in a helper", plus up to 8 existing files or functions it should reuse instead of rewriting.</li>
+  <li>Growing an already-oversized function (complexity 40+ or 200+ lines) by even one branch or 10 lines becomes a must-fix issue. Shrinking one is recorded as a positive.</li>
+  <li>New suppressions and shortcuts (<code>eslint-disable</code>, <code>@ts-ignore</code>, <code>as any</code>, <code>#[allow]</code>, <code>.unwrap()</code>, <code># noqa</code>, empty catch) in production code become must-fix issues, unless the line says why.</li>
+  <li><code>forge fleet report</code> shows, per session and per project, how many must-fix issues were found, how many the cleanup fixed, and how many shipped, for example <code>q 19→fixed 6→shipped 13 (report-only 13)</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The coordinator runs a new command for each work unit and pastes its output into the brief. After the agent finishes, the existing group check measures the change, now with the two new checks, and the existing cleanup and dispositions handle what it finds. The counts flow from the group reports into the session ledger and the fleet report.</p>
+<pre class="mermaid">
+flowchart LR
+  A[forge quality context<br/>rules, hotspots, reuse list] --> B[Implementer brief]
+  B --> C[Agent writes code]
+  C --> D[Group quality check<br/>+ hotspot growth<br/>+ escape hatches]
+  D -->|must-fix items| E[Cleanup / report-only / waiver]
+  E --> F[Group close]
+  D --> G[found / fixed / shipped counts]
+  G --> H[sessions ledger]
+  H --> I[forge fleet report trend]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>New command: <code>forge quality context --files a,b --text "task text"</code>. The coordinator uses it; you can run it yourself to see the rules and hotspots for any file.</li>
+  <li>Existing projects will see more must-fix items at first, especially helm (several functions over 40 complexity) and code with suppressions. They go through the same cleanup or report-only path as today.</li>
+  <li><code>forge fleet report</code> lines get a quality suffix for sessions finished from now on.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>More must-fix items means more cleanup passes, so slightly more cost per group. This is bounded by the existing one-pass cleaner.</li>
+  <li>Reuse candidates are found by matching words in names, so some suggestions will be irrelevant. The list is capped at 8 lines.</li>
+  <li>If a hotspot is renamed and grows in the same change, it is seen as a new function and the ratchet misses it.</li>
+  <li>Fixes the agent makes before the first check aren't counted as "fixed", only those made by the cleanup step.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Style and formatting rules (the project's formatter and linter own these).</li>
+  <li>Generic best-practices text in prompts.</li>
+  <li>Layering rules (which code may import which).</li>
+  <li>Changes to the reviewer prompt, and backfilling counts for older sessions.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Size</th></tr>
+  <tr><td>1. Gate detectors</td><td>Hotspot ratchet and escape-hatch check</td><td>2 tasks</td></tr>
+  <tr><td>2. Implementer brief context</td><td>New context command and brief placeholder</td><td>2 tasks</td></tr>
+  <tr><td>3. Found / fixed / shipped</td><td>Counts in the ledger and the fleet report</td><td>2 tasks</td></tr>
+  <tr><td>4. Product loop</td><td>End-to-end check of the whole flow</td><td>1 task</td></tr>
+</table>
+</body>
+</html>

@@ -1,0 +1,33 @@
+{
+  "change": "quality-by-construction",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "quality-gate: hotspot ratchet and escape-hatch detection",
+      "library": "packages/cli/src/quality-detectors.mjs, packages/cli/src/quality-config.mjs, packages/cli/src/quality.mjs",
+      "runtimeOwner": "`forge quality assess --group` (packages/cli/src/quality-cli.mjs) called by the coordinator before `forge group close` (packages/cli/src/group-close.mjs)",
+      "writes": ".forge/sessions/<id>/tasks/<group>/quality.json items (hotspot_growth, escape_hatch), complexity.hotspotsReduced",
+      "reads": "git diff base..worktree, .forge/config.json quality thresholds",
+      "uiConsumer": "quality-cleaner-prompt.md, task reviewer {QUALITY} packet, forge fleet watch QUALITY cell",
+      "evidence": "packages/cli/src/quality.test.mjs, scripts/e2e/quality-by-construction.mjs"
+    },
+    {
+      "capability": "quality-gate: quality context for implementer briefs",
+      "library": "packages/cli/src/quality-context.mjs",
+      "runtimeOwner": "`forge quality context` (packages/cli/src/quality-cli.mjs) run by the coordinator per skills/forge/phases/implement.md step 2",
+      "writes": "stdout Markdown pasted into {QUALITY_CONTEXT} of .forge/sessions/<id>/tasks/<unit>/brief.md",
+      "reads": "planned files, git ls-files, .forge/config.json quality thresholds",
+      "uiConsumer": "implementer subagent reading brief.md (skills/forge/subagents/implementer-prompt.md)",
+      "evidence": "packages/cli/src/quality-context.test.mjs, scripts/e2e/quality-by-construction.mjs"
+    },
+    {
+      "capability": "quality-gate + fleet-registry: found / fixed / shipped act counts",
+      "library": "packages/cli/src/quality-report.mjs (summarizeSessionQuality, compactQualityDigest), packages/cli/src/fleet-report.mjs",
+      "runtimeOwner": "`forge score --write` / `forge phase done` (ledger digest via packages/cli/src/ledger.mjs) and `forge fleet report` (packages/cli/src/fleet.mjs)",
+      "writes": ".forge/sessions/<id>/quality-summary.json, .forge/sessions.jsonl quality digest",
+      "reads": "tasks/<group>/quality.json, .forge/sessions.jsonl",
+      "uiConsumer": "operator reading forge fleet report",
+      "evidence": "packages/cli/src/quality-score.test.mjs, packages/cli/src/fleet-report.test.mjs, scripts/e2e/quality-by-construction.mjs"
+    }
+  ]
+}

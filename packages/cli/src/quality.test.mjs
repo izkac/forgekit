@@ -338,7 +338,8 @@ test('note checks flag scope-creep files, single-use wrappers, new exports, empt
     const noteKinds = new Set(report.items.filter((i) => i.bucket === 'note').map((i) => i.kind));
     assert.ok(noteKinds.has('scope_creep_file'));
     assert.ok(noteKinds.has('single_use_abstraction'));
-    assert.ok(noteKinds.has('empty_catch'));
+    // Empty catch in a prod file is actionable (quality-by-construction); it stays a note in tests.
+    assert.ok(report.items.some((i) => i.kind === 'empty_catch' && i.bucket === 'act'));
     assert.ok(noteKinds.has('secret_smoke'));
     assert.ok(noteKinds.has('new_public_export'));
   } finally {
@@ -630,4 +631,137 @@ test('group assessment folds nested repos, and group close recomputes the same d
   assert.equal(currentGroupDiffHash({ cwd: root, sessionDir, session, group: '01-route' }), report.diffHash);
   writeRel(nestedDir, 'src/route.mjs', 'export function route(a) {\n  return a ? 2 : 0;\n}\n');
   assert.notEqual(currentGroupDiffHash({ cwd: root, sessionDir, session, group: '01-route' }), report.diffHash);
+});
+
+/** A function with `branches` ifs (cyclomatic branches + 1) and `pad` extra flat lines. */
+function jsFunction(name, branches, pad = 0) {
+  const lines = [`export function ${name}(x) {`];
+  for (let i = 0; i < branches; i += 1) lines.push(`  if (x === ${i}) return ${i};`);
+  for (let i = 0; i < pad; i += 1) lines.push(`  const v${i} = x + ${i};`);
+  lines.push('  return -1;', '}');
+  return lines.join('\n');
+}
+
+test('hotspot ratchet: +1 branch in a 40+ function is an act hotspot_growth, not worsened_function', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/big.mjs', `${jsFunction('big', 42)}\n${jsFunction('small', 3)}\n`);
+  const base = commitAll(dir, 'base');
+  writeRel(dir, 'src/big.mjs', `${jsFunction('big', 43)}\n${jsFunction('small', 4)}\n`);
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  const growth = report.items.filter((i) => i.kind === 'hotspot_growth');
+  assert.equal(growth.length, 1);
+  assert.equal(growth[0].bucket, 'act');
+  assert.match(growth[0].detail, /big/);
+  assert.ok(!report.items.some((i) => i.kind === 'worsened_function' && i.line === growth[0].line));
+  // A non-hotspot growing by one branch stays below every threshold: no item.
+  assert.ok(!report.items.some((i) => /small/.test(i.detail ?? '')));
+});
+
+test('hotspot ratchet: +10 SLOC in a 200+ SLOC function is act; a shrink lands in hotspotsReduced', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/long.mjs', `${jsFunction('long', 1, 210)}\n`);
+  writeRel(dir, 'src/shrink.mjs', `${jsFunction('shrink', 45)}\n`);
+  const base = commitAll(dir, 'base');
+  writeRel(dir, 'src/long.mjs', `${jsFunction('long', 1, 222)}\n`);
+  writeRel(dir, 'src/shrink.mjs', `${jsFunction('shrink', 30)}\n`);
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  const growth = report.items.filter((i) => i.kind === 'hotspot_growth');
+  assert.deepEqual(growth.map((i) => i.file), ['src/long.mjs']);
+  const reduced = report.complexity.hotspotsReduced;
+  assert.equal(reduced.length, 1);
+  assert.equal(reduced[0].name, 'shrink');
+  assert.ok(reduced[0].afterCyclomatic < reduced[0].beforeCyclomatic);
+});
+
+test('hotspot ratchet: test files and custom thresholds', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/big.test.mjs', `${jsFunction('bigTest', 42)}\n`);
+  writeRel(dir, 'src/mid.mjs', `${jsFunction('mid', 12)}\n`);
+  const base = commitAll(dir, 'base');
+  writeRel(dir, 'src/big.test.mjs', `${jsFunction('bigTest', 43)}\n`);
+  writeRel(dir, 'src/mid.mjs', `${jsFunction('mid', 13)}\n`);
+  const report = assessRange({
+    cwd: dir,
+    baseCommit: base,
+    includeWorktree: true,
+    thresholds: { hotspotCyclomatic: 10, maxCyclomaticActionable: 30 },
+  });
+  assert.deepEqual(
+    report.items.filter((i) => i.kind === 'hotspot_growth').map((i) => i.file),
+    ['src/mid.mjs'],
+  );
+});
+
+test('escape hatches on added prod lines are act; justified ones and .expect are notes; tests skipped', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/keep.mjs', 'export const keep = 1;\n');
+  writeRel(dir, 'src/lib.rs', 'pub fn keep() {}\n');
+  const base = commitAll(dir, 'base');
+  writeRel(
+    dir,
+    'src/app.ts',
+    [
+      'export function run(x: unknown) {',
+      '  // eslint-disable-next-line no-console',
+      '  console.info(x);',
+      '  // eslint-disable-next-line no-console -- CLI output is the product',
+      '  console.info(x);',
+      '  // @ts-ignore',
+      '  const y = (x as any).value;',
+      '  // why: the SDK types are wrong for this overload',
+      '  const z = (x as any).other;',
+      '  try { return y + z; } catch {}',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  writeRel(
+    dir,
+    'src/lib.rs',
+    [
+      'pub fn keep() {}',
+      '#[allow(dead_code)]',
+      'pub fn parse(s: &str) -> u32 {',
+      '    let a: u32 = s.parse().unwrap();',
+      '    let b: u32 = s.parse().expect("validated by caller");',
+      '    a + b',
+      '}',
+      '#[cfg(test)]',
+      'mod tests {',
+      '    #[test]',
+      '    fn t() { assert_eq!(super::parse("1"), 2); "1".parse::<u32>().unwrap(); }',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  writeRel(dir, 'src/tool.py', 'import os  # noqa\nVALUE = os.environ["X"]  # type: ignore\n');
+  writeRel(dir, 'src/app.test.ts', '// @ts-ignore\nconst t = (1 as any);\n');
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  const hatches = report.items.filter((i) => i.kind === 'escape_hatch');
+  const at = (file, line) => hatches.find((i) => i.file === file && i.line === line);
+  assert.equal(at('src/app.ts', 2)?.bucket, 'act', 'unjustified eslint-disable');
+  assert.equal(at('src/app.ts', 4)?.bucket, 'note', 'eslint-disable with -- reason');
+  assert.equal(at('src/app.ts', 6)?.bucket, 'act', '@ts-ignore');
+  assert.equal(at('src/app.ts', 7)?.bucket, 'act', 'as any');
+  assert.equal(at('src/app.ts', 9)?.bucket, 'note', 'as any justified on the line above');
+  assert.equal(at('src/lib.rs', 2)?.bucket, 'act', '#[allow]');
+  assert.equal(at('src/lib.rs', 4)?.bucket, 'act', '.unwrap()');
+  assert.equal(at('src/lib.rs', 5)?.bucket, 'note', '.expect("…")');
+  assert.equal(at('src/lib.rs', 11), undefined, 'inline #[cfg(test)] module is test code');
+  assert.equal(at('src/tool.py', 1)?.bucket, 'act', '# noqa');
+  assert.equal(at('src/tool.py', 2)?.bucket, 'act', '# type: ignore');
+  assert.ok(!hatches.some((i) => i.file === 'src/app.test.ts'), 'test files are skipped');
+  const emptyCatch = report.items.find((i) => i.kind === 'empty_catch' && i.file === 'src/app.ts');
+  assert.equal(emptyCatch?.bucket, 'act', 'empty catch in prod is act');
+});
+
+test('a catch that explains itself, or one in a test file, is not an act empty_catch', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/keep.mjs', 'export const keep = 1;\n');
+  const base = commitAll(dir, 'base');
+  writeRel(dir, 'src/a.mjs', 'export function a(f) {\n  try { f(); } catch { /* best effort: cache warmup */ }\n}\n');
+  writeRel(dir, 'src/a.test.mjs', "import test from 'node:test';\ntest('x', () => { try { JSON.parse('x'); } catch {} });\n");
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  const catches = report.items.filter((i) => i.kind === 'empty_catch');
+  assert.deepEqual(catches, [], 'a commented catch is not empty; test files are not scanned for it');
 });

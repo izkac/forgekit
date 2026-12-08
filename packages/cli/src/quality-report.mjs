@@ -120,6 +120,7 @@ function foldNestedReport(main, sub, rel) {
   }
   main.complexity.newOverThreshold.push(...sub.complexity.newOverThreshold.map((f) => ({ ...f, file: prefix(f.file) })));
   main.complexity.worsenedFunctions.push(...sub.complexity.worsenedFunctions.map((f) => ({ ...f, file: prefix(f.file) })));
+  main.complexity.hotspotsReduced.push(...(sub.complexity.hotspotsReduced ?? []).map((f) => ({ ...f, file: prefix(f.file) })));
   main.duplication.intraDiff.push(...sub.duplication.intraDiff);
   main.duplication.vsRepo.push(...sub.duplication.vsRepo);
   main.duplication.duplicatedLines += sub.duplication.duplicatedLines;
