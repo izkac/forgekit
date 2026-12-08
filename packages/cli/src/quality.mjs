@@ -16,6 +16,7 @@ import {
   IGNORED_DIRS,
   SOURCE_EXTENSIONS,
   classifyFile,
+  listRepoFiles,
   toPosix,
 } from './debloat/classify.mjs';
 import { analyzeDependencyLoc, countFileLines } from './debloat/loc.mjs';
@@ -61,6 +62,19 @@ const LOCKFILE_BASENAMES = new Set([
 const MANIFEST_BASENAMES = new Set(['package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml']);
 const MINIFIED_RE = /\.min\.(js|mjs|cjs|css)$/i;
 const GENERATED_RE = /(^|\/)(generated|__generated__|gen)(\/|$)/i;
+const ARTIFACT_DATA_RE = /(^|\/)(evidence|snapshots|__snapshots__)(\/|$)/i;
+const EXTRA_TEST_PATH_RE =
+  /(?:^|\/)(?:tests?|__tests__|testkit|[^/]*[-_]testkit)(?:\/|$)|(?:_tests?|\.test|\.spec)\.[^./]+$|(?:^|\/)test_[^/]+\.[^./]+$/i;
+
+/**
+ * Extra test-file patterns (e.g. Rust `*_tests.rs` plural and `*-testkit` crates)
+ * beyond `debloat/classify.mjs`'s baseline test detector.
+ * @param {string} posixPath
+ * @returns {boolean}
+ */
+export function isQualityTestPath(posixPath) {
+  return EXTRA_TEST_PATH_RE.test(toPosix(posixPath));
+}
 
 /**
  * Convert a simple glob pattern (`**`, `*`, `?`) to a RegExp over POSIX paths.
@@ -109,8 +123,10 @@ export function classifyQualityBucket(relPath, excludeGlobs = []) {
   if (
     LOCKFILE_BASENAMES.has(base) ||
     MINIFIED_RE.test(base) ||
+    ext === '.snap' ||
     segments.some((s) => IGNORED_DIRS.has(s)) ||
-    GENERATED_RE.test(posix)
+    GENERATED_RE.test(posix) ||
+    (!SOURCE_EXTENSIONS.has(ext) && ARTIFACT_DATA_RE.test(posix))
   ) {
     return 'ignored';
   }
@@ -119,7 +135,7 @@ export function classifyQualityBucket(relPath, excludeGlobs = []) {
   }
 
   const cls = classifyFile(posix);
-  if (cls.kind === 'tests') return 'tests';
+  if (cls.kind === 'tests' || (cls.kind === 'code' && isQualityTestPath(posix))) return 'tests';
   if (cls.kind === 'code') return 'prod';
   if (DOC_EXTENSIONS.has(ext) || /(^|\/)(docs?|specs?|openspec)(\/|$)/i.test(posix)) return 'docs';
   if (CONFIG_EXTENSIONS.has(ext) || base.startsWith('.') || MANIFEST_BASENAMES.has(base)) return 'config';
@@ -152,8 +168,28 @@ export function gitRun(cwd, args) {
   return spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
+    maxBuffer: 64 * 1024 * 1024,
   });
+}
+
+/**
+ * List repo-relative POSIX paths once via `git ls-files` (respecting `.gitignore`
+ * and skipping build trees like `target/` and `node_modules/`), falling back to
+ * `listRepoFiles(cwd)` outside git repos.
+ * @param {string} cwd
+ * @returns {string[]}
+ */
+function listTrackedRepoFiles(cwd) {
+  const tracked = gitRun(cwd, ['ls-files', '--cached', '--others', '--exclude-standard']);
+  if (tracked.status !== 0) return listRepoFiles(cwd);
+  const out = [];
+  for (const raw of tracked.stdout.split(/\r?\n/)) {
+    const rel = toPosix(raw.trim());
+    if (!rel) continue;
+    if (rel.split('/').some((s) => IGNORED_DIRS.has(s))) continue;
+    out.push(rel);
+  }
+  return out;
 }
 
 /**
@@ -615,10 +651,17 @@ export function assessRange(opts) {
     newDeps,
   };
 
+  const hasProdRecords = records.some(
+    (r) => r.bucket === 'prod' && SOURCE_EXTENSIONS.has(r.ext) && r.headContent !== null,
+  );
+  const repoFiles = hasProdRecords ? listTrackedRepoFiles(cwd) : [];
+
   const cx = detectComplexityDelta(records, thresholds);
   const dup = detectDiffDuplication(cwd, records, {
     windowSize: thresholds.duplicateWindow,
     wholeRepo: Boolean(opts.wholeRepoDup),
+    repoFiles,
+    isTestPath: isQualityTestPath,
   });
   const smellItems = detectAddedLineSmells(records, { knownDeferrals: opts.knownDeferrals });
   const symbolItems = detectSymbolsAndNotes(cwd, records, {
@@ -626,6 +669,7 @@ export function assessRange(opts) {
     thresholds,
     plannedFiles: opts.plannedFiles,
     spineOwners: opts.spineOwners,
+    repoFiles,
   });
 
   const rawItems = [...cx.items, ...dup.items, ...smellItems, ...symbolItems];

@@ -428,3 +428,146 @@ test('bare TODO is never suppressed by unrelated deferrals, and extreme non-zero
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('classifyQualityBucket classifies Rust *_tests.rs, *-testkit, snapshots, and evidence JSON accurately', () => {
+  assert.equal(classifyQualityBucket('crates/helm-core/src/managed/exec_tests.rs'), 'tests');
+  assert.equal(classifyQualityBucket('crates/helm-testkit/src/trash_fixture.rs'), 'tests');
+  assert.equal(classifyQualityBucket('apps/helm-cli/tests/snapshots/help.snap'), 'ignored');
+  assert.equal(classifyQualityBucket('design/workspace-refresh/evidence/run/output.json'), 'ignored');
+  // Real source files in an evidence/ folder stay prod
+  assert.equal(classifyQualityBucket('src/evidence/collector.ts'), 'prod');
+});
+
+test('Rust mod declarations satisfy dead_new_file while genuinely orphan .rs files still trigger', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'crates/app/src/lib.rs', 'pub fn root() -> i32 { 1 }\n');
+    const base = commitAll(dir, 'rust base');
+
+    writeRel(dir, 'crates/app/src/lib.rs', 'pub mod wired_mod;\npub fn root() -> i32 { wired_mod::val() }\n');
+    writeRel(dir, 'crates/app/src/wired_mod.rs', 'pub fn val() -> i32 { 42 }\n');
+    writeRel(dir, 'crates/app/src/orphan_mod.rs', 'pub fn unused() -> i32 { 0 }\n');
+    writeRel(dir, 'crates/app/build.rs', 'fn main() {}\n');
+
+    const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    const deadFiles = report.items.filter((i) => i.kind === 'dead_new_file').map((i) => i.file);
+    assert.equal(deadFiles.includes('crates/app/src/wired_mod.rs'), false);
+    assert.equal(deadFiles.includes('crates/app/build.rs'), false);
+    assert.equal(deadFiles.includes('crates/app/src/orphan_mod.rs'), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('worsened_function ignores tiny edits to already-long functions but flags crossings and major growth', () => {
+  const dir = makeTempRepo();
+  try {
+    const makeLines = (prefix, n) => Array.from({ length: n }, (_, i) => `  const ${prefix}${i} = ${i};`).join('\n');
+    const baseSrc = [
+      'export function alreadyLong(x) {',
+      makeLines('a', 68),
+      '  return x;',
+      '}',
+      'export function nearLimit(y) {',
+      makeLines('b', 54),
+      '  return y;',
+      '}',
+    ].join('\n') + '\n';
+    writeRel(dir, 'src/mod.mjs', baseSrc);
+    const base = commitAll(dir, 'base');
+
+    // Tiny +3 SLOC edit to alreadyLong with zero cyclomatic/depth jump should NOT trigger
+    const tinyEdit = baseSrc.replace('  return x;', '  const extra1 = x + 1;\n  const extra2 = extra1 + 1;\n  return extra2;');
+    writeRel(dir, 'src/mod.mjs', tinyEdit);
+    const tinyReport = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.equal(tinyReport.complexity.worsenedFunctions.length, 0);
+
+    // Crossing 60 SLOC from below (nearLimit: 57 -> 65) + big growth (+12 SLOC) on alreadyLong SHOULD trigger both
+    const bigEdit = baseSrc
+      .replace('  return x;', `${makeLines('big', 12)}\n  return x;`)
+      .replace('  return y;', `${makeLines('cross', 8)}\n  return y;`);
+    writeRel(dir, 'src/mod.mjs', bigEdit);
+    const bigReport = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    const names = bigReport.complexity.worsenedFunctions.map((f) => f.name).sort();
+    assert.deepEqual(names, ['alreadyLong', 'nearLimit']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('test-file duplicate_intra_diff is demoted to note while prod duplicate_intra_diff stays act', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'src/seed.mjs', 'export const seed = 1;\n');
+    const base = commitAll(dir, 'base');
+
+    const block = [
+      'function setupFixture(input) {',
+      '  const alpha = input.items.filter((x) => x.enabled);',
+      '  const beta = alpha.map((x) => x.value * 3);',
+      '  const gamma = beta.reduce((s, n) => s + n, 0);',
+      '  const delta = Math.max(gamma, 10);',
+      '  const epsilon = delta - alpha.length;',
+      '  return { alpha, beta, gamma, delta, epsilon };',
+      '}',
+    ].join('\n');
+    writeRel(dir, 'src/a.test.mjs', `import assert from "node:assert/strict";\n${block}\nassert.ok(setupFixture({ items: [] }));\n`);
+    writeRel(dir, 'src/b.test.mjs', `import assert from "node:assert/strict";\n${block}\nassert.ok(setupFixture({ items: [] }));\n`);
+
+    const testOnly = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    const testDup = testOnly.items.filter((i) => i.kind === 'duplicate_intra_diff');
+    assert.ok(testDup.length >= 1);
+    assert.equal(testDup.every((i) => i.bucket === 'note'), true);
+    assert.equal(testOnly.verdict, 'note');
+
+    writeRel(dir, 'src/a.mjs', `export ${block}\n`);
+    writeRel(dir, 'src/b.mjs', `export ${block.replace('setupFixture', 'buildFixture')}\n`);
+    const withProd = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.equal(withProd.verdict, 'act');
+    assert.ok(withProd.items.some((i) => i.kind === 'duplicate_intra_diff' && i.bucket === 'act'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('test_hygiene ignores Playwright test.setTimeout and rAF stubs while catching real setTimeout sleeps', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'src/base.mjs', 'export const x = 1;\n');
+    const base = commitAll(dir, 'base');
+
+    writeRel(
+      dir,
+      'e2e/sample.spec.ts',
+      [
+        'import { test, expect } from "@playwright/test";',
+        'test.setTimeout(180_000);',
+        'test("ok", async () => {',
+        '  vi.stubGlobal("requestAnimationFrame", (cb) => setTimeout(cb, 0));',
+        '  expect(1).toBe(1);',
+        '});',
+      ].join('\n') + '\n',
+    );
+    const clean = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    const cleanSleeps = clean.items.filter((i) => i.kind === 'test_hygiene' && i.metric === 'sleep in test');
+    assert.equal(cleanSleeps.length, 0);
+
+    writeRel(
+      dir,
+      'e2e/sample.spec.ts',
+      [
+        'import { test, expect } from "@playwright/test";',
+        'test.setTimeout(180_000);',
+        'test("slow", async () => {',
+        '  await new Promise((resolve) => setTimeout(resolve, 50));',
+        '  expect(1).toBe(1);',
+        '});',
+      ].join('\n') + '\n',
+    );
+    const dirty = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    const dirtySleeps = dirty.items.filter((i) => i.kind === 'test_hygiene' && i.metric === 'sleep in test');
+    assert.equal(dirtySleeps.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

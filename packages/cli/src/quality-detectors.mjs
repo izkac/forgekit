@@ -29,7 +29,8 @@ const DEBUG_PRINT_RE = /\b(?:console\.log|console\.debug|dbg!|fmt\.Println|Syste
 const SKIPPED_TEST_LINE_RE =
   /\b(?:(?:test|it|describe|suite|context)\.(?:skip|only)|xit|xdescribe|xtest|fit|fdescribe|t\.Skip\b)|@pytest\.mark\.skip|#\[ignore\b|@(?:Disabled|Ignore)\b/;
 const SLEEP_TEST_LINE_RE =
-  /\b(?:setTimeout\s*\(|sleep\s*\(|time\.sleep\s*\(|time\.Sleep\s*\(|Thread\.[Ss]leep\s*\(|thread::sleep\s*\(|tokio::time::sleep\s*\(|asyncio\.sleep\s*\()/;
+  /(?<![.\w$])setTimeout\s*\(|\b(?:sleep\s*\(|time\.sleep\s*\(|time\.Sleep\s*\(|Thread\.[Ss]leep\s*\(|thread::sleep\s*\(|tokio::time::sleep\s*\(|asyncio\.sleep\s*\()/;
+const RAF_STUB_RE = /\b(?:stubGlobal|spyOn|defineProperty)\s*\(\s*['"]requestAnimationFrame['"]/;
 const TEST_CASE_RE =
   /\b(?:test|it)\s*\(|(?:async\s+)?def\s+test_|func\s+Test[A-Z]|#\[(?:[A-Za-z0-9_]+::)*test\b|@Test\b|\[(?:Fact|Theory|Test)\]/;
 const ASSERTION_RE =
@@ -39,7 +40,8 @@ const SECRET_SMOKE_RE =
   /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
 const PRIVATE_FN_RE = /^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/;
 const EXPORT_DECL_RE = /^\s*export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)/;
-const ENTRYPOINT_STEMS = new Set(['index', 'main', 'app', 'server', 'cli', 'mod', 'lib', '__init__', 'setup']);
+const ENTRYPOINT_STEMS = new Set(['index', 'main', 'app', 'server', 'cli', 'mod', 'lib', 'build', '__init__', 'setup']);
+const ARTIFACT_JSON_RE = /(^|\/)(evidence|snapshots|__snapshots__)(\/|$)/i;
 const CLI_PATH_RE = /(^|\/)(bin|scripts)(\/|$)|-cli\.[a-z]+$/i;
 
 /**
@@ -136,14 +138,26 @@ export function detectComplexityDelta(records, thresholds) {
         }
       } else {
         const diffCyc = fn.cyclomatic - prev.cyclomatic;
+        const diffSloc = fn.sloc - prev.sloc;
+        const diffDepth = bodyDepth - prevBodyDepth;
         if (diffCyc > 0) {
           deltaCyclomatic += diffCyc;
           if (fn.cyclomatic > maxCyclomatic) maxCyclomatic = fn.cyclomatic;
         }
-        const grewCyc = fn.cyclomatic >= thresholds.maxCyclomaticActionable && fn.cyclomatic > prev.cyclomatic;
-        const grewSloc = fn.sloc > thresholds.longFunctionSloc && fn.sloc > prev.sloc;
-        const grewDepth = bodyDepth >= thresholds.maxNestingDepth && bodyDepth > prevBodyDepth;
-        if (grewCyc || grewSloc || grewDepth) {
+        const wasOver =
+          prev.cyclomatic >= thresholds.maxCyclomaticActionable ||
+          prev.sloc > thresholds.longFunctionSloc ||
+          prevBodyDepth >= thresholds.maxNestingDepth;
+        const nowOverCyc = fn.cyclomatic >= thresholds.maxCyclomaticActionable;
+        const nowOverSloc = fn.sloc > thresholds.longFunctionSloc;
+        const nowOverDepth = bodyDepth >= thresholds.maxNestingDepth;
+        const crossedIntoOver = !wasOver && (nowOverCyc || nowOverSloc || nowOverDepth);
+        const meaningfullyWorsened =
+          wasOver &&
+          ((nowOverCyc && diffCyc >= 2) ||
+            (nowOverSloc && diffSloc >= 10) ||
+            (nowOverDepth && diffDepth >= 1));
+        if (crossedIntoOver || meaningfullyWorsened) {
           worsenedFunctions.push({
             file: rec.entry.path,
             name: fn.name,
@@ -230,11 +244,15 @@ function isAdjacentDuplicate(emitted, file, line, windowSize) {
 
 /**
  * Extract normalized rolling-window digests for one source file.
+ * When `firstNormFilter` is provided, only windows whose first significant line
+ * appears in the filter set are hashed — mathematically identical matches at a
+ * fraction of the CPU cost on large repos.
  * @param {string} content
  * @param {string} ext
  * @param {number} windowSize
+ * @param {Set<string> | null} [firstNormFilter]
  */
-function fileWindowDigests(content, ext, windowSize) {
+function fileWindowDigests(content, ext, windowSize, firstNormFilter = null) {
   const rawLines = content.split(/\r?\n/);
   /** @type {Array<{ lineNo: number, norm: string, raw: string }>} */
   const sig = [];
@@ -244,12 +262,20 @@ function fileWindowDigests(content, ext, windowSize) {
     const norm = stripped.replace(/\b\d+(?:\.\d+)?\b/g, '0').replace(/\s+/g, ' ');
     if (norm.length >= 6) sig.push({ lineNo: i + 1, norm, raw: rawLines[i].trim() });
   }
-  /** @type {Array<{ digest: string, start: number, end: number, preview: string }>} */
+  /** @type {Array<{ digest: string, start: number, end: number, preview: string, firstNorm: string }>} */
   const out = [];
   for (let i = 0; i <= sig.length - windowSize; i += 1) {
+    const firstNorm = sig[i].norm;
+    if (firstNormFilter && !firstNormFilter.has(firstNorm)) continue;
     const slice = sig.slice(i, i + windowSize);
     const digest = createHash('sha1').update(slice.map((s) => s.norm).join('\n')).digest('hex').slice(0, 16);
-    out.push({ digest, start: slice[0].lineNo, end: slice[windowSize - 1].lineNo, preview: slice[0].raw.slice(0, 90) });
+    out.push({
+      digest,
+      start: slice[0].lineNo,
+      end: slice[windowSize - 1].lineNo,
+      preview: slice[0].raw.slice(0, 90),
+      firstNorm,
+    });
   }
   return out;
 }
@@ -265,10 +291,13 @@ function fileWindowDigests(content, ext, windowSize) {
 function findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize) {
   /** @type {Map<string, Array<{ file: string, start: number, end: number, preview: string }>>} */
   const diffIndex = new Map();
+  /** @type {Set<string>} */
+  const firstNorms = new Set();
   for (const item of diffItems) {
     const ranges = rangesByFile.get(item.file) ?? [];
     for (const w of fileWindowDigests(item.content, item.ext, windowSize)) {
       if (!overlapsRanges(w.start, w.end, ranges)) continue;
+      firstNorms.add(w.firstNorm);
       const list = diffIndex.get(w.digest);
       const entry = { file: item.file, start: w.start, end: w.end, preview: w.preview };
       if (list) list.push(entry);
@@ -280,7 +309,7 @@ function findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize
   /** @type {Map<string, { inDiff: Array<{ file: string, start: number, end: number, preview: string }>, inRepo: Array<{ file: string, start: number, end: number }> }>} */
   const matched = new Map();
   for (const repo of repoItems) {
-    for (const w of fileWindowDigests(repo.content, repo.ext, windowSize)) {
+    for (const w of fileWindowDigests(repo.content, repo.ext, windowSize, firstNorms)) {
       const hits = diffIndex.get(w.digest);
       if (!hits) continue;
       let rec = matched.get(w.digest);
@@ -350,7 +379,7 @@ export function detectDiffDuplication(cwd, records, opts) {
       duplicatedLines += (overlapping.length - 1) * c.lines;
       items.push(
         makeItem(
-          'act',
+          scope === 'prod' ? 'act' : 'note',
           'duplicate_intra_diff',
           overlapping[0].file,
           overlapping[0].start,
@@ -369,14 +398,15 @@ export function detectDiffDuplication(cwd, records, opts) {
     const diffPaths = new Set(prodDiffRecords.map((r) => r.entry.path));
     const exts = new Set(prodDiffRecords.map((r) => r.ext));
     const prefixes = new Set(prodDiffRecords.map((r) => areaPrefix(r.entry.path)));
+    const isTestPath = typeof opts.isTestPath === 'function' ? opts.isTestPath : () => false;
 
-    const repoFiles = listRepoFiles(cwd);
+    const repoFiles = Array.isArray(opts.repoFiles) ? opts.repoFiles : listRepoFiles(cwd);
     /** @type {Array<{ file: string, content: string, ext: string }>} */
     const repoItems = [];
     for (const rel of repoFiles) {
       if (diffPaths.has(rel)) continue;
       const cls = classifyFile(rel);
-      if (cls.kind !== 'code' || !exts.has(cls.ext)) continue;
+      if (cls.kind !== 'code' || !exts.has(cls.ext) || isTestPath(rel)) continue;
       if (!opts.wholeRepo && !prefixes.has(areaPrefix(rel))) continue;
       const full = path.join(cwd, ...rel.split('/'));
       try {
@@ -480,7 +510,7 @@ export function detectAddedLineSmells(records, opts = {}) {
         if (SKIPPED_TEST_LINE_RE.test(cleaned)) {
           items.push(makeItem('act', 'test_hygiene', rec.entry.path, lineNo, 'skipped/focused test', `Added skipped or focused test: ${raw.trim().slice(0, 80)}`));
         }
-        if (SLEEP_TEST_LINE_RE.test(cleaned)) {
+        if (SLEEP_TEST_LINE_RE.test(cleaned) && !RAF_STUB_RE.test(raw)) {
           items.push(makeItem('act', 'test_hygiene', rec.entry.path, lineNo, 'sleep in test', `Added fixed sleep/setTimeout in test: ${raw.trim().slice(0, 80)}`));
         }
       }
@@ -510,27 +540,11 @@ export function detectAddedLineSmells(records, opts = {}) {
 }
 
 /**
- * Build a repo-wide text corpus of source/config files for reference counting.
- * @param {string} cwd
- * @param {Set<string>} excludePaths
- * @returns {string}
+ * Escape a literal string for RegExp construction.
+ * @param {string} s
  */
-function buildRepoReferenceCorpus(cwd, excludePaths) {
-  const parts = [];
-  for (const rel of listRepoFiles(cwd)) {
-    if (excludePaths.has(rel)) continue;
-    const ext = path.posix.extname(rel).toLowerCase();
-    if (!SOURCE_EXTENSIONS.has(ext) && ext !== '.json') continue;
-    const full = path.join(cwd, ...rel.split('/'));
-    try {
-      const st = fs.statSync(full);
-      if (!st.isFile() || st.size > 512 * 1024) continue;
-      parts.push(fs.readFileSync(full, 'utf8'));
-    } catch {
-      /* skip */
-    }
-  }
-  return parts.join('\n');
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
@@ -539,23 +553,128 @@ function buildRepoReferenceCorpus(cwd, excludePaths) {
  * @param {string} ident
  */
 function countWordRefs(text, ident) {
-  const escaped = ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = escapeRegExp(ident);
   return (text.match(new RegExp(`\\b${escaped}\\b`, 'g')) ?? []).length;
+}
+
+/**
+ * Build a reference-matching RegExp for a newly added source file.
+ * Supports JS/TS/Python path imports as well as Rust `mod <stem>;` and `::<stem>`.
+ * @param {string} stem
+ * @param {string} ext
+ * @returns {RegExp}
+ */
+function buildFileRefRegExp(stem, ext) {
+  const escaped = escapeRegExp(stem);
+  if (ext === '.rs') {
+    return new RegExp(
+      `(?:^|[\\s;])(?:pub(?:\\s*\\([^)]*\\))?\\s+)?mod\\s+${escaped}\\s*[;{]|::${escaped}\\b|['"/\\\\]${escaped}(?:\\.rs)?['"\\s)]`,
+      'm',
+    );
+  }
+  return new RegExp(`['"/\\\\]${escaped}(?:\\.[a-z0-9]+)?['"\\s)]`, 'i');
 }
 
 /**
  * Collect package.json declared entrypoints (stem names) across root and workspaces.
  * @param {string} cwd
+ * @param {string[]} repoFiles
  * @returns {Set<string>}
  */
-function readDeclaredEntrypointStems(cwd) {
-  const areaPaths = listRepoFiles(cwd)
+function readDeclaredEntrypointStems(cwd, repoFiles) {
+  const areaPaths = repoFiles
     .filter((rel) => rel === 'package.json' || rel.endsWith('/package.json'))
     .map((rel) => {
       const dir = path.posix.dirname(rel);
       return dir === '.' ? '.' : dir;
     });
   return collectDeclaredEntrypoints(cwd, areaPaths.length > 0 ? areaPaths : ['.']);
+}
+
+/**
+ * Resolve which exported symbols and newly added files have at least one
+ * external reference in other diff files or the rest of the repo, streaming
+ * file-by-file with early exit once all targets are resolved.
+ *
+ * @param {string} cwd
+ * @param {string[]} repoFiles
+ * @param {Array<{ entry: { path: string }, headContent: string | null }>} records
+ * @param {Array<{ file: string, line: number, name: string, isThinWrapper: boolean }>} exportChecks
+ * @param {Array<{ file: string, stem: string, ext: string, refRe: RegExp }>} fileChecks
+ */
+function resolveExternalReferences(cwd, repoFiles, records, exportChecks, fileChecks) {
+  /** @type {Set<string>} */
+  const foundExports = new Set();
+  /** @type {Set<string>} */
+  const foundFiles = new Set();
+
+  // Only non-thin-wrapper exports need an external call-site check
+  const pendingExports = new Set(
+    exportChecks.filter((e) => !e.isThinWrapper).map((e) => e.name),
+  );
+  /** @type {Map<string, { file: string, refRe: RegExp }>} */
+  const pendingFiles = new Map(fileChecks.map((f) => [f.file, f]));
+
+  if (pendingExports.size === 0 && pendingFiles.size === 0) {
+    return { foundExports, foundFiles };
+  }
+
+  /**
+   * Scan one candidate text (from another file `sourcePath`) against unresolved targets.
+   * @param {string} text
+   * @param {string} sourcePath
+   */
+  const scanText = (text, sourcePath) => {
+    if (pendingExports.size > 0) {
+      for (const name of [...pendingExports]) {
+        // Don't count self-file occurrences for exports defined in sourcePath
+        const isSelf = exportChecks.some((e) => e.name === name && e.file === sourcePath);
+        if (isSelf) continue;
+        if (text.includes(name) && new RegExp(`\\b${escapeRegExp(name)}\\b`).test(text)) {
+          foundExports.add(name);
+          pendingExports.delete(name);
+        }
+      }
+    }
+    if (pendingFiles.size > 0) {
+      for (const [file, check] of [...pendingFiles]) {
+        if (file === sourcePath) continue;
+        if (text.includes(check.stem) && check.refRe.test(text)) {
+          foundFiles.add(file);
+          pendingFiles.delete(file);
+        }
+      }
+    }
+  };
+
+  // Phase 1: check other files in the same diff first (zero disk I/O, resolves most Rust `mod foo;` immediately)
+  for (const other of records) {
+    if (other.headContent === null) continue;
+    scanText(other.headContent, other.entry.path);
+    if (pendingExports.size === 0 && pendingFiles.size === 0) {
+      return { foundExports, foundFiles };
+    }
+  }
+
+  // Phase 2: stream remaining repo source/config files with early exit
+  const touchedPaths = new Set(records.map((r) => r.entry.path));
+  for (const rel of repoFiles) {
+    if (pendingExports.size === 0 && pendingFiles.size === 0) break;
+    if (touchedPaths.has(rel)) continue;
+    const ext = path.posix.extname(rel).toLowerCase();
+    if (!SOURCE_EXTENSIONS.has(ext) && ext !== '.json') continue;
+    if (ext === '.json' && ARTIFACT_JSON_RE.test(rel)) continue;
+    const full = path.join(cwd, ...rel.split('/'));
+    try {
+      const st = fs.statSync(full);
+      if (!st.isFile() || st.size > 512 * 1024) continue;
+      scanText(fs.readFileSync(full, 'utf8'), rel);
+    } catch {
+      /* skip */
+    }
+  }
+
+  return { foundExports, foundFiles };
 }
 
 /**
@@ -569,6 +688,7 @@ function readDeclaredEntrypointStems(cwd) {
  *   thresholds: Record<string, number>,
  *   plannedFiles?: string[],
  *   spineOwners?: string[],
+ *   repoFiles?: string[],
  * }} opts
  */
 export function detectSymbolsAndNotes(cwd, records, opts) {
@@ -580,18 +700,19 @@ export function detectSymbolsAndNotes(cwd, records, opts) {
     (r) => r.bucket === 'prod' && SOURCE_EXTENSIONS.has(r.ext) && r.headContent !== null,
   );
 
-  const touchedPaths = new Set(records.map((r) => r.entry.path));
-  const externalCorpus = prodRecords.length > 0 ? buildRepoReferenceCorpus(cwd, touchedPaths) : '';
-  const allDiffText = records.map((r) => r.headContent ?? '').join('\n');
-  const fullCorpus = `${externalCorpus}\n${allDiffText}`;
-  const declaredEntrypoints = readDeclaredEntrypointStems(cwd);
+  const repoFiles = Array.isArray(opts.repoFiles) ? opts.repoFiles : prodRecords.length > 0 ? listRepoFiles(cwd) : [];
+  const declaredEntrypoints = prodRecords.length > 0 ? readDeclaredEntrypointStems(cwd, repoFiles) : new Set();
+
+  /** @type {Array<{ file: string, line: number, name: string, isThinWrapper: boolean }>} */
+  const exportChecks = [];
+  /** @type {Array<{ file: string, stem: string, ext: string, refRe: RegExp }>} */
+  const fileChecks = [];
 
   for (const rec of prodRecords) {
     const content = /** @type {string} */ (rec.headContent);
     const lines = content.split(/\r?\n/);
     const ranges = rec.diff.addedRanges;
 
-    // Dead new private functions inside the file
     for (let idx = 0; idx < lines.length; idx += 1) {
       const lineNo = idx + 1;
       if (!inRanges(lineNo, ranges)) continue;
@@ -608,22 +729,11 @@ export function detectSymbolsAndNotes(cwd, records, opts) {
             metric: `export ${name}`,
             detail: `New exported symbol \`${name}\``,
           });
-          // Single-use wrapper / thin pass-through check
-          const otherRefs = countWordRefs(fullCorpus, name) - countWordRefs(content, name);
           const snippet = lines.slice(idx, Math.min(lines.length, idx + 4)).join(' ');
           const isThinWrapper =
             /^\s*export\s+(?:async\s+)?function\s+/.test(raw) &&
             /\{\s*return\s+[A-Za-z_$][\w$.]*\([^)]*\);\s*\}/.test(snippet);
-          if (isThinWrapper || otherRefs === 0) {
-            items.push({
-              bucket: 'note',
-              kind: 'single_use_abstraction',
-              file: rec.entry.path,
-              line: lineNo,
-              metric: isThinWrapper ? 'thin pass-through wrapper' : '0 external call sites',
-              detail: `Exported \`${name}\` looks like a single-use or thin abstraction — verify it earns its layer`,
-            });
-          }
+          exportChecks.push({ file: rec.entry.path, line: lineNo, name, isThinWrapper });
         }
         continue;
       }
@@ -655,26 +765,41 @@ export function detectSymbolsAndNotes(cwd, records, opts) {
         spineText.includes(rec.entry.path) ||
         spineText.includes(base);
       if (!isEntry && stem.length >= 3) {
-        const otherFilesText =
-          externalCorpus +
-          '\n' +
-          records
-            .filter((other) => other.entry.path !== rec.entry.path)
-            .map((other) => other.headContent ?? '')
-            .join('\n');
-        const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const refRe = new RegExp(`['"/\\\\]${escaped}(?:\\.[a-z0-9]+)?['"\\s)]`, 'i');
-        if (!refRe.test(otherFilesText)) {
-          items.push({
-            bucket: 'act',
-            kind: 'dead_new_file',
-            file: rec.entry.path,
-            line: 1,
-            metric: '0 importers',
-            detail: `Newly added file \`${rec.entry.path}\` has no detected import references`,
-          });
-        }
+        fileChecks.push({
+          file: rec.entry.path,
+          stem,
+          ext: rec.ext,
+          refRe: buildFileRefRegExp(stem, rec.ext),
+        });
       }
+    }
+  }
+
+  const { foundExports, foundFiles } = resolveExternalReferences(cwd, repoFiles, records, exportChecks, fileChecks);
+
+  for (const exp of exportChecks) {
+    if (exp.isThinWrapper || !foundExports.has(exp.name)) {
+      items.push({
+        bucket: 'note',
+        kind: 'single_use_abstraction',
+        file: exp.file,
+        line: exp.line,
+        metric: exp.isThinWrapper ? 'thin pass-through wrapper' : '0 external call sites',
+        detail: `Exported \`${exp.name}\` looks like a single-use or thin abstraction — verify it earns its layer`,
+      });
+    }
+  }
+
+  for (const fc of fileChecks) {
+    if (!foundFiles.has(fc.file)) {
+      items.push({
+        bucket: 'act',
+        kind: 'dead_new_file',
+        file: fc.file,
+        line: 1,
+        metric: '0 importers',
+        detail: `Newly added file \`${fc.file}\` has no detected import references`,
+      });
     }
   }
 
