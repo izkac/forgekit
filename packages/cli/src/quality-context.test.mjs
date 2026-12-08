@@ -147,3 +147,14 @@ test('review round 1: only tracked files are reuse candidates; rules state the g
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('review round 2: a tracked non-ASCII path is offered as a reuse candidate', () => {
+  const dir = makeRepo({ 'src/util/café_store.mjs': 'export const s = 1;\n' });
+  try {
+    const res = runForge(dir, ['quality', 'context', '--files', 'src/app/recent_store.mjs', '--json']);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout).reuse.map((c) => c.file), ['src/util/café_store.mjs']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

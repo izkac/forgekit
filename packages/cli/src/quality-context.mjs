@@ -88,8 +88,9 @@ function reuseCandidates({ cwd, files, words, exclude }) {
   const inScope = (rel) => [...roots].some((r) => rel.startsWith(r));
   const out = [];
   // Tracked files only: an untracked scratch file is not existing code to reuse.
-  const tracked = gitRun(cwd, ['ls-files', '--cached']);
-  const repoFiles = tracked.status === 0 ? tracked.stdout.split(/\r?\n/).filter(Boolean) : [];
+  // `-z`: NUL-separated and unquoted, so non-ASCII paths arrive as-is.
+  const tracked = gitRun(cwd, ['ls-files', '--cached', '-z']);
+  const repoFiles = tracked.status === 0 ? tracked.stdout.split('\0').filter(Boolean) : [];
   for (const rel of repoFiles) {
     if (planned.has(rel) || !inScope(rel) || classifyQualityBucket(rel, exclude) !== 'prod') continue;
     const fileShared = shared(nameWords(path.posix.basename(rel).replace(/\.[^.]+$/, '')), words);
