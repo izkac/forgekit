@@ -28,12 +28,14 @@ import {
 } from './quality-report.mjs';
 
 const USAGE = `Usage:
-  forge quality assess --group <name> [--tasks <ids>] [--session <id>] [--json]
+  forge quality assess --group <name> [--tasks <ids>] [--disposition report-only|reverted|applied|none-needed] [--reason "<why>"] [--session <id>] [--json]
   forge quality assess --session [--session <id>] [--json]
   forge quality summary [--session <id>] [--json]
   forge quality --worktree [--session <id>] [--json]
   forge quality --range <a>..<b> [--json]
 `;
+
+const VALID_DISPOSITIONS = new Set(['report-only', 'reverted', 'applied', 'none-needed']);
 
 /**
  * Parse `forge quality` CLI arguments.
@@ -46,6 +48,8 @@ export function parseQualityArgs(argv) {
     tasks: null,
     sessionId: null,
     range: null,
+    disposition: null,
+    reason: null,
     worktree: false,
     sessionScope: false,
     json: false,
@@ -68,6 +72,11 @@ export function parseQualityArgs(argv) {
     else if (a === '--group' && argv[i + 1]) opts.group = argv[(i += 1)];
     else if (a === '--tasks' && argv[i + 1]) opts.tasks = argv[(i += 1)];
     else if (a === '--range' && argv[i + 1]) opts.range = argv[(i += 1)];
+    else if (a === '--disposition' && argv[i + 1]) {
+      const val = argv[(i += 1)];
+      if (!VALID_DISPOSITIONS.has(val)) throw new Error(`Invalid --disposition: ${val}`);
+      opts.disposition = val;
+    } else if (a === '--reason' && argv[i + 1]) opts.reason = argv[(i += 1)];
     else if (a === '--session') {
       const next = argv[i + 1];
       if (next && !next.startsWith('-')) {
@@ -129,7 +138,15 @@ function runCli() {
   // 1. Session-less `--range <a>..<b>`
   if (opts.range) {
     const { baseCommit, headCommit } = splitRange(opts.range);
-    const report = assessRange({ cwd, baseCommit, headCommit, includeWorktree: false });
+    const qcfg = resolveQualityConfig({ cwd });
+    const report = assessRange({
+      cwd,
+      baseCommit,
+      headCommit,
+      includeWorktree: false,
+      thresholds: qcfg.thresholds,
+      exclude: qcfg.exclude,
+    });
     if (!report.available) {
       process.stderr.write(`forge quality: ${report.reason}\n`);
       process.exit(1);
@@ -206,6 +223,13 @@ function runCli() {
     const sid = resolveSessionOrExit(opts.sessionId, { command: 'forge quality assess', strict: false });
     const { dir: sessionDir, session } = loadSession(sid);
     const qcfg = resolveQualityConfig({ cwd, session });
+    const explicitDisposition = opts.disposition
+      ? {
+          status: opts.disposition,
+          ...(opts.reason ? { reason: opts.reason } : {}),
+          ...(opts.disposition === 'applied' ? { appliedAt: new Date().toISOString() } : { at: new Date().toISOString() }),
+        }
+      : null;
     const { report } = assessGroup({
       cwd,
       sessionDir,
@@ -214,6 +238,7 @@ function runCli() {
       tasks: opts.tasks,
       thresholds: qcfg.thresholds,
       exclude: qcfg.exclude,
+      disposition: explicitDisposition,
     });
     emitFormatted(report, opts, false);
     process.exit(0);

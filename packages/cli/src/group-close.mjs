@@ -216,8 +216,10 @@ function qualityStep({ cwd, sessionDir, session, group, tasks, pre, qualityWaive
 
   const active = report.after ?? report;
   const disp = report.disposition?.status ?? null;
+  const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
+  const reportOnlyMode = qcfg.cleanup !== 'auto' || pre?.highRisk === true || checkpointMode === 'off';
   const validDispositions = new Set(['applied', 'reverted', 'report-only', 'none-needed', 'waived']);
-  if (active?.verdict === 'act' && !validDispositions.has(disp)) {
+  if (active?.verdict === 'act' && !reportOnlyMode && !validDispositions.has(disp)) {
     return {
       ok: false,
       detail: `quality report has unaddressed actionable items (${(active.items ?? []).filter((i) => i.bucket === 'act').length} act) — clean and re-assess, or pass --quality-waived "<reason>"`,
