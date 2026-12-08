@@ -571,3 +571,63 @@ test('test_hygiene ignores Playwright test.setTimeout and rAF stubs while catchi
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('data-literal nesting is not control-flow depth, and maxFunction names the max owner', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/keep.mjs', 'export const keep = 1;\n');
+  const base = commitAll(dir, 'base');
+  writeRel(
+    dir,
+    'src/config.mjs',
+    [
+      'export function others() {',
+      '  return {',
+      '    hooks: {',
+      '      start: [',
+      '        { hooks: [{ type: "command", command: "forge hook" }] },',
+      '      ],',
+      '    },',
+      '  };',
+      '}',
+      'export function pick(a, b, c) {',
+      '  if (a) return 1;',
+      '  if (b) return 2;',
+      '  if (c) return 3;',
+      '  return 0;',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  assert.ok(!report.complexity.newOverThreshold.some((f) => f.name === 'others'), 'object literal is not nesting');
+  assert.equal(report.complexity.maxFunction?.name, 'pick');
+  assert.equal(report.complexity.maxFunction?.cyclomatic, report.complexity.maxCyclomatic);
+});
+
+test('group assessment folds nested repos, and group close recomputes the same diffHash', async () => {
+  const { assessGroup, currentGroupDiffHash } = await import('./quality-report.mjs');
+  const root = makeTempRepo();
+  writeRel(root, 'README.md', '# root\n');
+  const base = commitAll(root, 'base');
+  const nestedDir = path.join(root, 'web');
+  fs.mkdirSync(nestedDir);
+  git(nestedDir, ['init']);
+  git(nestedDir, ['config', 'user.email', 'test@example.com']);
+  git(nestedDir, ['config', 'user.name', 'Test User']);
+  writeRel(nestedDir, 'src/keep.mjs', 'export const keep = 1;\n');
+  const nestedBase = commitAll(nestedDir, 'base');
+  writeRel(
+    nestedDir,
+    'src/route.mjs',
+    'export function route(a) {\n  if (a) return 1;\n  return 0;\n}\n',
+  );
+  const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-quality-session-'));
+  const session = { id: 's', baseCommit: base, nestedBaseCommits: { web: nestedBase } };
+
+  const { report } = assessGroup({ cwd: root, sessionDir, session, group: '01-route' });
+  assert.ok(report.size.prod.addedSloc > 0, 'nested code is measured');
+  assert.ok(report.size.files.added.includes('web/src/route.mjs'));
+  assert.equal(currentGroupDiffHash({ cwd: root, sessionDir, session, group: '01-route' }), report.diffHash);
+  writeRel(nestedDir, 'src/route.mjs', 'export function route(a) {\n  return a ? 2 : 0;\n}\n');
+  assert.notEqual(currentGroupDiffHash({ cwd: root, sessionDir, session, group: '01-route' }), report.diffHash);
+});

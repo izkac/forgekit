@@ -581,3 +581,29 @@ test('exit ramp: a high-risk shape with zero tasks reports the high-risk reason,
   assert.equal(qualifies, false);
   assert.equal(reason, 'high-risk change — no exit offered, however small');
 });
+
+test("OpenSpec's `## Migration Plan` heading is template, not risk; per-group risk follows task lines", () => {
+  // Nearly every OpenSpec design.md carries this heading, so it flagged every
+  // such change high-risk and turned group cleanup off for all of them.
+  const root = tmp('forge-facts-migration-heading-');
+  const changeDir = makeChange(root, {
+    tasks: '## 1. Store\n- [ ] 1.1 add the store\n\n## 2. Login\n- [ ] 2.1 add oauth callback\n',
+  });
+  fs.writeFileSync(
+    path.join(changeDir, 'design.md'),
+    '# Design\n\n## Migration Plan\n\nNo data migration: the file is created on first save.\n',
+    'utf8',
+  );
+  const facts = collectPlanFacts({ cwd: root, session });
+  assert.deepEqual(
+    facts.taskGroups.map((g) => [g.number, g.highRiskTasks]),
+    [
+      [1, 0],
+      [2, 1],
+    ],
+  );
+  // The oauth task line still makes the change high-risk; only the heading is dropped.
+  assert.equal(facts.highRisk, true);
+  fs.writeFileSync(path.join(changeDir, 'tasks.md'), '## 1. Store\n- [ ] 1.1 add the store\n', 'utf8');
+  assert.equal(collectPlanFacts({ cwd: root, session }).highRisk, false);
+});

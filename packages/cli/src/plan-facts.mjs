@@ -53,7 +53,7 @@ function stripFencedBlocks(body) {
  * @param {{ cwd?: string, session: Record<string, any> }} opts
  * @returns {{ readable: boolean, tasks: number, groups: number, spineRows: number,
  *            spineNotApplicable: boolean, capabilities: number, highRisk: boolean, changeDir: string | null,
- *            taskGroups: { title: string, tasks: number, highRiskTasks: number }[] }}
+ *            taskGroups: { number: number | null, title: string, tasks: number, highRiskTasks: number }[] }}
  */
 export function collectPlanFacts(opts) {
   const cwd = opts.cwd ?? process.cwd();
@@ -78,7 +78,7 @@ export function collectPlanFacts(opts) {
 
   // Tasks ahead of the first numbered heading are a unit of their own, kept
   // only when a numbered group follows — a plan with no groups is a direct plan.
-  const lead = { title: '(before the first group)', tasks: 0, highRiskTasks: 0 };
+  const lead = { number: null, title: '(before the first group)', tasks: 0, highRiskTasks: 0 };
   let current = lead;
   for (const line of stripFencedBlocks(tasksBody).split('\n')) {
     if (TASK_LINE_RE.test(line)) {
@@ -89,7 +89,12 @@ export function collectPlanFacts(opts) {
     } else if (GROUP_RE.test(line)) {
       facts.groups += 1;
       if (facts.groups === 1 && lead.tasks > 0) facts.taskGroups.push(lead);
-      current = { title: line.replace(/^##\s+\d+[.)]\s+/, '').trim(), tasks: 0, highRiskTasks: 0 };
+      current = {
+        number: Number(line.match(/^##\s+(\d+)/)?.[1]),
+        title: line.replace(/^##\s+\d+[.)]\s+/, '').trim(),
+        tasks: 0,
+        highRiskTasks: 0,
+      };
       facts.taskGroups.push(current);
     }
   }

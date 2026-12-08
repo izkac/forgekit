@@ -96,6 +96,24 @@ export function parseQualityArgs(argv) {
 }
 
 /**
+ * Cleanup is report-only for a high-risk *group* (one holding a high-risk task
+ * line, the same floor the group reviewer uses), not for every group of a
+ * change whose plan mentions a risk word somewhere. The group's tasks.md number
+ * comes from its `<nn>-<slug>` name; when that can't be matched, fall back to
+ * the change-wide read (fail closed). A risky slug/pace signal names the whole
+ * change, so it still applies to every group.
+ * @param {{ highRisk: boolean, taskGroups: { number: number | null, highRiskTasks: number }[] }} facts
+ * @param {Record<string, any>} session
+ * @param {string} group
+ */
+export function groupIsHighRisk(facts, session, group) {
+  if (isHighRiskText([session.paceSignal, session.slug].filter(Boolean).join(' '))) return true;
+  const number = Number(String(group).match(/\d+/)?.[0]);
+  const match = facts.taskGroups?.find((g) => g.number === number);
+  return match ? match.highRiskTasks > 0 : facts.highRisk === true;
+}
+
+/**
  * Parse `a..b` or single base ref into `{ baseCommit, headCommit }`.
  * @param {string} range
  */
@@ -234,9 +252,7 @@ function runCli() {
         }
       : null;
     const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
-    const highRisk =
-      collectPlanFacts({ cwd, session }).highRisk === true ||
-      isHighRiskText([session.paceSignal, session.slug].filter(Boolean).join(' '));
+    const highRisk = groupIsHighRisk(collectPlanFacts({ cwd, session }), session, opts.group);
     const autoReportOnlyReason =
       qcfg.cleanup !== 'auto'
         ? `quality.cleanup is ${qcfg.cleanup}`

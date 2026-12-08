@@ -2,6 +2,7 @@
  * Session/group orchestration, persistence, rollup, and Markdown rendering for `forge quality`.
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -57,11 +58,86 @@ export function resolveGroupBaseCommit(session, group = null) {
 export function collectPreviousGroupFileHashes(cwd, sessionDir, currentGroup) {
   const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
   if (checkpointMode !== 'off') return null;
+  const merged = mergeOtherGroupFileHashes(sessionDir, currentGroup);
+  return Object.keys(merged).length > 0 ? merged : null;
+}
 
+/**
+ * Nested repositories recorded on the session (`nestedBaseCommits`), present on disk.
+ * @param {string} cwd
+ * @param {Record<string, any>} session
+ * @returns {Array<{ rel: string, cwd: string, base: string }>}
+ */
+function nestedRepos(cwd, session) {
+  const nested = session?.nestedBaseCommits;
+  if (!nested || typeof nested !== 'object') return [];
+  return Object.entries(nested)
+    .filter(([, base]) => typeof base === 'string' && base)
+    .map(([rel, base]) => ({ rel: toPosix(rel), cwd: path.join(cwd, ...toPosix(rel).split('/')), base }))
+    .filter((repo) => fs.existsSync(repo.cwd));
+}
+
+/** Earlier groups' hashes for files under `rel/`, keyed relative to that repo. */
+function scopedFileHashes(all, rel) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [file, hash] of Object.entries(all)) if (file.startsWith(`${rel}/`)) out[file.slice(rel.length + 1)] = hash;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/** Fold a diff hash from a nested repo into the root one (group close compares the same fold). */
+function foldDiffHash(rootHash, rel, subHash) {
+  return createHash('sha1').update(`${rootHash}\n${rel}:${subHash}`).digest('hex').slice(0, 16);
+}
+
+/**
+ * Merge a nested repo's measurement into the root one, prefixing its paths.
+ * @param {Record<string, any>} main
+ * @param {Record<string, any>} sub
+ * @param {string} rel
+ */
+function foldNestedReport(main, sub, rel) {
+  const prefix = (f) => `${rel}/${f}`;
+  for (const key of ['prod', 'tests', 'docs', 'config']) {
+    for (const field of ['files', 'addedLines', 'deletedLines', 'netLines', 'addedSloc', 'deletedSloc', 'netSloc']) {
+      main.size[key][field] += sub.size[key][field];
+    }
+  }
+  main.size.total.addedSloc += sub.size.total.addedSloc;
+  main.size.total.deletedSloc += sub.size.total.deletedSloc;
+  main.size.total.netSloc += sub.size.total.netSloc;
+  for (const fKey of ['added', 'modified', 'deleted', 'renamed', 'newFiles', 'ignored']) {
+    main.size.files[fKey].push(...sub.size.files[fKey].map(prefix));
+  }
+  main.size.testToProdRatio =
+    main.size.prod.addedSloc > 0 ? Number((main.size.tests.addedSloc / main.size.prod.addedSloc).toFixed(2)) : null;
+  main.complexity.deltaCyclomatic += sub.complexity.deltaCyclomatic;
+  if (sub.complexity.maxCyclomatic > main.complexity.maxCyclomatic) {
+    main.complexity.maxCyclomatic = sub.complexity.maxCyclomatic;
+    main.complexity.maxFunction = sub.complexity.maxFunction
+      ? { ...sub.complexity.maxFunction, file: prefix(sub.complexity.maxFunction.file) }
+      : null;
+  }
+  main.complexity.newOverThreshold.push(...sub.complexity.newOverThreshold.map((f) => ({ ...f, file: prefix(f.file) })));
+  main.complexity.worsenedFunctions.push(...sub.complexity.worsenedFunctions.map((f) => ({ ...f, file: prefix(f.file) })));
+  main.duplication.intraDiff.push(...sub.duplication.intraDiff);
+  main.duplication.vsRepo.push(...sub.duplication.vsRepo);
+  main.duplication.duplicatedLines += sub.duplication.duplicatedLines;
+  main.items.push(...sub.items.map((it) => ({ ...it, file: prefix(it.file) })));
+  if (sub.verdict === 'act') main.verdict = 'act';
+  else if (sub.verdict === 'note' && main.verdict === 'clean') main.verdict = 'note';
+  if (main.fileHashes && sub.fileHashes) {
+    for (const [f, h] of Object.entries(sub.fileHashes)) main.fileHashes[prefix(f)] = h;
+  }
+  if (main.diffHash && sub.diffHash) main.diffHash = foldDiffHash(main.diffHash, rel, sub.diffHash);
+}
+
+/** All other groups' recorded file hashes, merged (root and `nested/` paths alike). */
+function mergeOtherGroupFileHashes(sessionDir, currentGroup) {
   const tasksDir = path.join(sessionDir, 'tasks');
-  if (!fs.existsSync(tasksDir)) return null;
   /** @type {Record<string, string>} */
   const merged = {};
+  if (!fs.existsSync(tasksDir)) return merged;
   const entries = fs
     .readdirSync(tasksDir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && e.name !== currentGroup)
@@ -78,7 +154,7 @@ export function collectPreviousGroupFileHashes(cwd, sessionDir, currentGroup) {
       /* ignore unreadable */
     }
   }
-  return Object.keys(merged).length > 0 ? merged : null;
+  return merged;
 }
 
 /**
@@ -263,6 +339,23 @@ export function assessGroup(opts) {
     plannedFiles: ctx.plannedFiles,
     spineOwners: ctx.spineOwners,
   });
+  // Nested repos aren't checkpointed: diff from the session's nested base and
+  // skip files an earlier group already measured unchanged.
+  // ponytail: a file touched again re-counts its earlier-group lines (same as checkpoint: off).
+  if (measured.available) {
+    const earlier = mergeOtherGroupFileHashes(sessionDir, group);
+    for (const repo of nestedRepos(cwd, session)) {
+      const sub = assessRange({
+        cwd: repo.cwd,
+        baseCommit: repo.base,
+        includeWorktree: true,
+        previousFileHashes: scopedFileHashes(earlier, repo.rel),
+        thresholds: opts.thresholds,
+        exclude: opts.exclude,
+      });
+      if (sub.available) foldNestedReport(measured, sub, repo.rel);
+    }
+  }
 
   if (!measured.available) {
     const unavailable = {
@@ -378,6 +471,94 @@ export function listGroupQualityReports(sessionDir) {
   return out.sort((a, b) => a.group.localeCompare(b.group));
 }
 
+const VERDICT_RANK = { clean: 0, note: 1, act: 2 };
+
+/** Count act items by kind: `{ worsened_function: 4, duplicate_intra_diff: 2 }`. */
+function actKinds(items) {
+  /** @type {Record<string, number>} */
+  const out = {};
+  for (const i of items ?? []) if (i.bucket === 'act') out[i.kind] = (out[i.kind] ?? 0) + 1;
+  return out;
+}
+
+/**
+ * Cheap read-only rollup for `forge fleet`: sums the per-group reports already
+ * on disk (no git, no scan), falling back to `quality-summary.json` (written by
+ * `forge quality summary` / `forge fleet backfill`). Null when neither exists.
+ * @param {string} sessionDir
+ */
+export function sessionQualityRollup(sessionDir) {
+  let source = 'groups';
+  /** @type {Array<{ group: string | null, report: Record<string, any> }>} */
+  let reports = listGroupQualityReports(sessionDir).filter((r) => r.report?.available !== false);
+  if (reports.length === 0) {
+    const file = path.join(sessionDir, 'quality-summary.json');
+    let summary = null;
+    try {
+      summary = fs.existsSync(file) ? readJson(file) : null;
+    } catch {
+      /* corrupt snapshot = nothing measured */
+    }
+    if (summary?.available !== true) return null;
+    source = 'summary';
+    reports = [{ group: null, report: summary }];
+  }
+  const rollup = {
+    source,
+    netSloc: 0,
+    prodNetSloc: 0,
+    testNetSloc: 0,
+    deltaCyclomatic: 0,
+    maxCyclomatic: 0,
+    /** @type {{ file: string, name: string, line: number, cyclomatic: number } | null} */
+    maxFunction: null,
+    duplicatedLines: 0,
+    cleanupSlocSaved: 0,
+    verdict: 'clean',
+    actCount: 0,
+    /** @type {Record<string, number>} act groups per disposition (report-only, applied, …) */
+    actDispositions: {},
+    /** @type {any} */
+    latest: null,
+    /** @type {Array<{ group: string, kinds: Record<string, number> }>} */
+    pending: [],
+    /** @type {any[]} */
+    worst: [],
+  };
+  for (const { group, report } of reports) {
+    const active = report.after ?? report;
+    rollup.netSloc += active.size?.total?.netSloc ?? 0;
+    rollup.prodNetSloc += active.size?.prod?.netSloc ?? 0;
+    rollup.testNetSloc += active.size?.tests?.netSloc ?? 0;
+    rollup.deltaCyclomatic += active.complexity?.deltaCyclomatic ?? 0;
+    const max = active.complexity?.maxCyclomatic ?? 0;
+    if (max > rollup.maxCyclomatic) {
+      rollup.maxCyclomatic = max;
+      // Reports written before maxFunction existed leave the owner unnamed.
+      rollup.maxFunction = active.complexity?.maxFunction ?? null;
+    }
+    rollup.duplicatedLines += active.duplication?.duplicatedLines ?? 0;
+    rollup.cleanupSlocSaved += report.delta?.totalSlocSaved ?? report.cleanupSlocSaved ?? 0;
+    rollup.worst.push(...(active.complexity?.newOverThreshold ?? []), ...(active.complexity?.worsenedFunctions ?? []));
+    if (active.complexity?.maxFunction) rollup.worst.push(active.complexity.maxFunction);
+    const kinds = actKinds(active.items);
+    const actCount = Object.values(kinds).reduce((a, b) => a + b, 0);
+    const disposition = report.disposition?.status ?? null;
+    rollup.latest = { group, verdict: active.verdict ?? 'clean', actCount, disposition, kinds };
+    // Session-wide: worst verdict, total act items, and how act groups were handled.
+    rollup.verdict = VERDICT_RANK[rollup.latest.verdict] > VERDICT_RANK[rollup.verdict] ? rollup.latest.verdict : rollup.verdict;
+    rollup.actCount += actCount;
+    if (actCount > 0 && disposition) rollup.actDispositions[disposition] = (rollup.actDispositions[disposition] ?? 0) + 1;
+  }
+  // Only the newest group can still be waiting on cleanup; older undecided ones
+  // are history, and a whole-session snapshot has no cleanup step to wait on.
+  const { latest } = rollup;
+  if (source === 'groups' && latest.actCount > 0 && !latest.disposition) {
+    rollup.pending.push({ group: latest.group, kinds: latest.kinds });
+  }
+  return rollup;
+}
+
 /**
  * Render the session-wide quality summary into Markdown.
  * @param {Record<string, any>} summary
@@ -420,6 +601,7 @@ export function renderSessionQualityMarkdown(summary) {
  *   session: Record<string, any>,
  *   wholeRepoDup?: boolean,
  *   writeFiles?: boolean,
+ *   headCommit?: string | null,
  *   thresholds?: Record<string, number>,
  *   exclude?: string[],
  * }} opts
@@ -431,10 +613,13 @@ export function summarizeSessionQuality(opts) {
   }
 
   const ctx = gatherSessionContext({ cwd, sessionDir, session });
+  // headCommit pins a finished session's range (backfill); otherwise measure up to the worktree.
+  const headCommit = opts.headCommit ?? null;
   const main = assessRange({
     cwd,
     baseCommit: session.baseCommit,
-    includeWorktree: true,
+    headCommit,
+    includeWorktree: !headCommit,
     wholeRepoDup,
     thresholds: opts.thresholds,
     exclude: opts.exclude,
@@ -447,48 +632,19 @@ export function summarizeSessionQuality(opts) {
     return { available: false, reason: main.reason };
   }
 
-  // Fold nested repos when present on the session.
-  const nested = session.nestedBaseCommits && typeof session.nestedBaseCommits === 'object'
-    ? session.nestedBaseCommits
-    : {};
-  for (const [relRepo, nestedBase] of Object.entries(nested)) {
-    if (typeof nestedBase !== 'string' || !nestedBase) continue;
-    const nestedCwd = path.join(cwd, ...toPosix(relRepo).split('/'));
-    if (!fs.existsSync(nestedCwd)) continue;
-    const sub = assessRange({
-      cwd: nestedCwd,
-      baseCommit: nestedBase,
-      includeWorktree: true,
-      wholeRepoDup,
-      thresholds: opts.thresholds,
-      exclude: opts.exclude,
-    });
-    if (!sub.available) continue;
-    for (const key of ['prod', 'tests', 'docs', 'config']) {
-      for (const field of ['files', 'addedLines', 'deletedLines', 'netLines', 'addedSloc', 'deletedSloc', 'netSloc']) {
-        main.size[key][field] += sub.size[key][field];
-      }
+  // ponytail: a pinned (backfill) range skips nested repos; use session.nestedCommitRanges if that gap matters.
+  if (!headCommit) {
+    for (const repo of nestedRepos(cwd, session)) {
+      const sub = assessRange({
+        cwd: repo.cwd,
+        baseCommit: repo.base,
+        includeWorktree: true,
+        wholeRepoDup,
+        thresholds: opts.thresholds,
+        exclude: opts.exclude,
+      });
+      if (sub.available) foldNestedReport(main, sub, repo.rel);
     }
-    main.size.total.addedSloc += sub.size.total.addedSloc;
-    main.size.total.deletedSloc += sub.size.total.deletedSloc;
-    main.size.total.netSloc += sub.size.total.netSloc;
-    for (const fKey of ['added', 'modified', 'deleted', 'renamed', 'newFiles', 'ignored']) {
-      main.size.files[fKey].push(...sub.size.files[fKey].map((f) => `${toPosix(relRepo)}/${f}`));
-    }
-    main.size.testToProdRatio =
-      main.size.prod.addedSloc > 0
-        ? Number((main.size.tests.addedSloc / main.size.prod.addedSloc).toFixed(2))
-        : null;
-    main.complexity.deltaCyclomatic += sub.complexity.deltaCyclomatic;
-    main.complexity.maxCyclomatic = Math.max(main.complexity.maxCyclomatic, sub.complexity.maxCyclomatic);
-    main.complexity.newOverThreshold.push(...sub.complexity.newOverThreshold);
-    main.complexity.worsenedFunctions.push(...sub.complexity.worsenedFunctions);
-    main.duplication.intraDiff.push(...sub.duplication.intraDiff);
-    main.duplication.vsRepo.push(...sub.duplication.vsRepo);
-    main.duplication.duplicatedLines += sub.duplication.duplicatedLines;
-    main.items.push(...sub.items.map((it) => ({ ...it, file: `${toPosix(relRepo)}/${it.file}` })));
-    if (sub.verdict === 'act') main.verdict = 'act';
-    else if (sub.verdict === 'note' && main.verdict === 'clean') main.verdict = 'note';
   }
 
   const groupReports = listGroupQualityReports(sessionDir);
@@ -565,5 +721,19 @@ export function currentGroupDiffHash({ cwd, sessionDir, session, group, exclude 
   const baseCommit = resolveGroupBaseCommit(session, group);
   if (!baseCommit) return null;
   const previousFileHashes = collectPreviousGroupFileHashes(cwd, sessionDir, group);
-  return computeDiffHash({ cwd, baseCommit, includeWorktree: true, previousFileHashes, exclude });
+  let hash = computeDiffHash({ cwd, baseCommit, includeWorktree: true, previousFileHashes, exclude });
+  if (!hash) return hash;
+  // Same nested fold as assessGroup, or every nested-repo session reads as stale.
+  const earlier = mergeOtherGroupFileHashes(sessionDir, group);
+  for (const repo of nestedRepos(cwd, session)) {
+    const sub = computeDiffHash({
+      cwd: repo.cwd,
+      baseCommit: repo.base,
+      includeWorktree: true,
+      previousFileHashes: scopedFileHashes(earlier, repo.rel),
+      exclude,
+    });
+    if (sub) hash = foldDiffHash(hash, repo.rel, sub);
+  }
+  return hash;
 }
