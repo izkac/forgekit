@@ -13,4 +13,4 @@
 - [x] 3.2 `forge fleet report` per-session `q <found>→fixed <n>→shipped <n> (<disposition> <n>)` suffix and per-project totals, `—` when absent (`packages/cli/src/fleet-report.mjs`). Tests in `packages/cli/src/fleet-report.test.mjs`.
 
 ## 4. Product loop
-- [ ] 4.1 `scripts/e2e/quality-by-construction.mjs` + `e2e.json`: drives the shipped binary through `forge quality context` (rules, hotspot, cross-directory reuse candidate), `forge quality assess --group` on a hotspot growth + escape hatch (act items), cleanup re-assess, `forge quality summary` counts, and `forge fleet report` line. Green `forge e2e run`.
+- [x] 4.1 `scripts/e2e/quality-by-construction.mjs` + `e2e.json`: drives the shipped binary through `forge quality context` (rules, hotspot, cross-directory reuse candidate), `forge quality assess --group` on a hotspot growth + escape hatch (act items), cleanup re-assess, `forge quality summary` counts, and `forge fleet report` line. Green `forge e2e run`.
