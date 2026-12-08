@@ -28,6 +28,15 @@
       "reads": "tasks/<group>/quality.json, .forge/sessions.jsonl",
       "uiConsumer": "operator reading forge fleet report",
       "evidence": "packages/cli/src/quality-score.test.mjs, packages/cli/src/fleet-report.test.mjs, scripts/e2e/quality-by-construction.mjs"
+    },
+    {
+      "capability": "quality-gate + session-analysis: detection and fix outcome log, analyzed by forge analyze",
+      "library": "packages/cli/src/quality-report.mjs (actByKind, shipped, hotspotsReduced, briefContext), packages/cli/src/analyze.mjs (quality section)",
+      "runtimeOwner": "`forge score --write` / `forge phase done` write the digest (packages/cli/src/ledger.mjs); `forge analyze` (packages/cli/src/analyze-cli.mjs) reads it; /forge:analyze reports on it",
+      "writes": ".forge/sessions.jsonl quality digest (actByKind, shipped, hotspotsReduced, briefContext), .forge/sessions/<id>/quality-summary.{json,md}",
+      "reads": "tasks/<group>/quality.json, tasks/*/brief.md, .forge/sessions.jsonl",
+      "uiConsumer": "operator reading forge analyze and .forge/reports/analysis-<date>.md",
+      "evidence": "packages/cli/src/quality-score.test.mjs, packages/cli/src/analyze.test.mjs, scripts/e2e/quality-by-construction.mjs"
     }
   ]
 }

@@ -549,8 +549,13 @@ const ESCAPE_HATCHES = [
   { exts: PY_EXTS, on: 'raw', re: /(?:^|\s)#\s*type:\s*ignore\b/, label: '# type: ignore' },
   { exts: PY_EXTS, on: 'raw', re: /(?:^|\s)#\s*noqa\b/, label: '# noqa' },
 ];
-/** A `why:` / `reason:` / `SAFETY:` justification inside a comment (not `reason: string` in code). */
-const JUSTIFIED_RE = /(?:\/\/|\/\*|#).*\b(?:why|reason|SAFETY)\s*:/i;
+/**
+ * A `why:` / `reason:` / `SAFETY:` justification inside a comment: `#` in
+ * Python, `//` or `/*` elsewhere (a TS `#reason: string` field is code), with
+ * the marker starting the line or following whitespace.
+ */
+const JUSTIFIED_PY_RE = /(?:^|\s)#.*\b(?:why|reason|SAFETY)\s*:/i;
+const JUSTIFIED_C_RE = /(?:^|\s)(?:\/\/|\/\*).*\b(?:why|reason|SAFETY)\s*:/i;
 /** A catch whose block opens at line end (`catch (e) {` with no comment after it). */
 const CATCH_OPEN_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*$/;
 const ESLINT_REASON_RE = /eslint-disable.*\s--\s+\S/;
@@ -569,7 +574,8 @@ const RUST_TEST_MODULE_RE = /^\s*#\[cfg\(test\)\]/;
 function escapeHatchOnLine(raw, code, prevRaw, ext) {
   const hit = ESCAPE_HATCHES.find((h) => h.exts.has(ext) && h.re.test(h.on === 'raw' ? raw : code));
   if (!hit) return null;
-  const justified = JUSTIFIED_RE.test(raw) || JUSTIFIED_RE.test(prevRaw) || ESLINT_REASON_RE.test(raw);
+  const justifiedRe = PY_EXTS.has(ext) ? JUSTIFIED_PY_RE : JUSTIFIED_C_RE;
+  const justified = justifiedRe.test(raw) || justifiedRe.test(prevRaw) || ESLINT_REASON_RE.test(raw);
   return { bucket: hit.note || justified ? 'note' : 'act', label: hit.label };
 }
 
@@ -597,7 +603,8 @@ function rustTestStart(lines, ext) {
 function shortcutItems(rec, lines, idx, cleaned, testStart) {
   const out = [];
   const raw = lines[idx];
-  const emptyNextLine = CATCH_OPEN_RE.test(raw) && lines[idx + 1]?.trim() === '}';
+  // ponytail: per-line view; a `catch (e) {` sample inside a multi-line template still matches.
+  const emptyNextLine = CATCH_OPEN_RE.test(raw) && CATCH_OPEN_RE.test(cleaned) && lines[idx + 1]?.trim() === '}';
   if (EMPTY_CATCH_RE.test(cleaned) || emptyNextLine) {
     out.push(makeItem('act', 'empty_catch', rec.entry.path, idx + 1, 'empty catch', 'Swallowed error in empty catch block'));
   }

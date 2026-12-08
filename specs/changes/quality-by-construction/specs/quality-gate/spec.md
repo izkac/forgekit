@@ -50,3 +50,17 @@ The session quality summary SHALL report, per group and in total, `actFound` (ac
 - GIVEN a group whose initial assessment had 5 act items and whose re-assessment after cleanup has 2, with disposition `applied`
 - WHEN the session quality summary is computed
 - THEN the group reports `actFound` 5, `actFixed` 3, `actShipped` 2 and `shippedBy.applied` 2
+
+### Requirement: Detection and fix outcome log
+The session quality summary and the `.forge/sessions.jsonl` quality digest SHALL log, so outcomes stay analyzable after the session directory is cleaned up:
+- `actByKind`: per act item kind, `found`, `fixed` and `shipped`, counted per group with the same rules as the totals (fixed only when the group was re-assessed);
+- `shipped`: for each group that shipped act items, its group name, disposition, the disposition reason (at most 200 characters) and the shipped item kinds;
+- `hotspotsReduced`: the number of hotspot functions that shrank;
+- `briefContext`: the number of unit briefs (`tasks/*/brief.md`) and how many of them carry the quality context (`### Code rules (checked at group close)`).
+The Markdown session summary SHALL show found, fixed and shipped per group.
+
+#### Scenario: Per-kind outcomes and shipped reasons are logged
+- GIVEN a group that found 2 `hotspot_growth` and 1 `escape_hatch` act items, and after cleanup ships only the `escape_hatch` as `report-only` with reason "lint rule is wrong here"
+- WHEN the session is scored
+- THEN the digest's `actByKind.hotspot_growth` is `{ found: 2, fixed: 2, shipped: 0 }` and `actByKind.escape_hatch` is `{ found: 1, fixed: 0, shipped: 1 }`
+- AND `shipped` holds that group with disposition `report-only`, the reason and kinds `["escape_hatch"]`

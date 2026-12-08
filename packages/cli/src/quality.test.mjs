@@ -811,3 +811,30 @@ test('review round 1: a hotspot that did not grow still gets worsened_function f
   assert.equal(report.items.filter((i) => i.kind === 'hotspot_growth').length, 0);
   assert.ok(report.items.some((i) => i.kind === 'worsened_function' && /hot/.test(i.detail)), JSON.stringify(report.items));
 });
+
+test('review round 2: `#` is a comment only in Python; a commented-out catch is not an empty catch', () => {
+  const dir = makeTempRepo();
+  writeRel(dir, 'src/keep.mjs', 'export const keep = 1;\n');
+  const base = commitAll(dir, 'base');
+  writeRel(
+    dir,
+    'src/box.ts',
+    [
+      'export class Box {',
+      '  #reason: string = "";',
+      '  // eslint-disable-next-line no-console',
+      '  log() { console.info(this.#reason); }',
+      '  // " // why: quoted" is not a comment either',
+      '}',
+      '// try { a(); } catch (e) {',
+      '// }',
+      '',
+    ].join('\n'),
+  );
+  writeRel(dir, 'src/tool.py', '# why: vendored module has no stubs\nimport vendored  # type: ignore\n');
+  const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+  const hatch = (file, line) => report.items.find((i) => i.kind === 'escape_hatch' && i.file === file && i.line === line);
+  assert.equal(hatch('src/box.ts', 3)?.bucket, 'act', 'a TS private field above is not a justification');
+  assert.equal(hatch('src/tool.py', 2)?.bucket, 'note', 'a Python # why: comment above still justifies');
+  assert.deepEqual(report.items.filter((i) => i.kind === 'empty_catch'), [], 'a commented-out catch is not code');
+});
