@@ -182,7 +182,7 @@ export function gitRun(cwd, args) {
  * @param {string} cwd
  * @returns {string[]}
  */
-export function listTrackedRepoFiles(cwd) {
+function listTrackedRepoFiles(cwd) {
   const tracked = gitRun(cwd, ['ls-files', '--cached', '--others', '--exclude-standard']);
   if (tracked.status !== 0) return listRepoFiles(cwd);
   const out = [];

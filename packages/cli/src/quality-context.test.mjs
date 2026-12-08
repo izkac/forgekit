@@ -130,3 +130,20 @@ test('quality context without --files fails with usage', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('review round 1: only tracked files are reuse candidates; rules state the gate exact growth and justification rules', () => {
+  const dir = makeRepo({ 'src/keep.mjs': 'export const keep = 1;\n' });
+  try {
+    writeRel(dir, 'src/scratch/store.mjs', 'export const scratch = 1;\n'); // untracked
+    const res = runForge(dir, ['quality', 'context', '--files', 'src/app/recent_store.mjs', '--json']);
+    assert.equal(res.status, 0, res.stderr);
+    const ctx = JSON.parse(res.stdout);
+    assert.deepEqual(ctx.reuse, [], 'an untracked file is not an existing tracked file');
+    const rules = ctx.rules.join('\n');
+    assert.match(rules, /by 1\+ branch or 10\+ SLOC/);
+    assert.match(rules, /@ts-expect-error/);
+    assert.match(rules, /`why:`, `reason:` or `SAFETY:` comment .* ` -- <reason>` on an eslint-disable/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

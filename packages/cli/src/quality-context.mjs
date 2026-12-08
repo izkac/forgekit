@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import { toPosix } from './debloat/classify.mjs';
 import { analyzeFileComplexity } from './debloat/metrics.mjs';
-import { classifyQualityBucket, DEFAULT_THRESHOLDS, listTrackedRepoFiles } from './quality.mjs';
+import { classifyQualityBucket, DEFAULT_THRESHOLDS, gitRun } from './quality.mjs';
 
 const MAX_REUSE = 8;
 const STOP_WORDS = new Set([
@@ -33,7 +33,8 @@ function nameWords(name) {
 
 /**
  * Identifier-looking tokens of free task text: backticked spans plus tokens with
- * an inner case change, `_`, `.` or `-`. Plain prose words are ignored.
+ * an inner case change, `_`, `.` or `-`. Plain prose words are ignored, but a
+ * hyphenated one (`cross-directory`) counts, as the design splits on `-`.
  * @param {string} text
  */
 function textIdentifiers(text) {
@@ -49,9 +50,9 @@ function textIdentifiers(text) {
 function codeRules(t) {
   return [
     `Keep each new or changed function's cyclomatic complexity below ${t.maxCyclomaticActionable}, its body at most ${t.longFunctionSloc} SLOC and at most ${t.maxNestingDepth - 1} nested control levels — split into named helpers instead.`,
-    `Hotspots (cyclomatic ≥ ${t.hotspotCyclomatic} or ≥ ${t.hotspotSloc} SLOC) must not grow at all: put new logic in a helper and call it.`,
+    `Hotspots (cyclomatic ≥ ${t.hotspotCyclomatic} or ≥ ${t.hotspotSloc} SLOC) must not grow by 1+ branch or ${t.hotspotGrowthSloc}+ SLOC: put new logic in a helper and call it.`,
     `Keep files at most ${t.oversizedFileSloc} SLOC; do not copy a block of ${t.duplicateWindow}+ lines — reuse or extract the existing code.`,
-    'No empty catch blocks and no escape hatches (eslint-disable, @ts-ignore, `as any`, `#[allow]`, `.unwrap()`, `# type: ignore`, `# noqa`) without a `why:` comment on the same or previous line.',
+    'No empty catch blocks in prod code, and no escape hatches (eslint-disable, @ts-ignore, @ts-expect-error, `as any`, `#[allow]`, `.unwrap()`, `# type: ignore`, `# noqa`) without a `why:`, `reason:` or `SAFETY:` comment on the same or previous line, or ` -- <reason>` on an eslint-disable.',
     `Aim for under ${t.oversizedGroupProdSloc} added prod SLOC per task group; prefer deleting code to adding it.`,
   ];
 }
@@ -86,7 +87,10 @@ function reuseCandidates({ cwd, files, words, exclude }) {
   const roots = new Set(files.map((f) => (f.includes('/') ? `${f.split('/')[0]}/` : '')));
   const inScope = (rel) => [...roots].some((r) => rel.startsWith(r));
   const out = [];
-  for (const rel of listTrackedRepoFiles(cwd)) {
+  // Tracked files only: an untracked scratch file is not existing code to reuse.
+  const tracked = gitRun(cwd, ['ls-files', '--cached']);
+  const repoFiles = tracked.status === 0 ? tracked.stdout.split(/\r?\n/).filter(Boolean) : [];
+  for (const rel of repoFiles) {
     if (planned.has(rel) || !inScope(rel) || classifyQualityBucket(rel, exclude) !== 'prod') continue;
     const fileShared = shared(nameWords(path.posix.basename(rel).replace(/\.[^.]+$/, '')), words);
     if (fileShared.length) out.push({ kind: 'file', file: rel, shared: fileShared });
