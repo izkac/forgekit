@@ -26,6 +26,7 @@ import { sessionHealth } from './health.mjs';
 import { readRefutations } from './refute.mjs';
 import { dispatchBudgetState } from './metrics/dispatches.mjs';
 import { readVersion } from './version.mjs';
+import { compactQualityDigest } from './quality-report.mjs';
 
 /** The version in this CLI's own package.json (resolved from the module, not the cwd); null when unreadable. */
 const forgekitVersion = () => {
@@ -514,6 +515,8 @@ export function appendSessionDigest(opts) {
       commitRange: session.commitRange ?? null,
       // Per nested repository; null = recorded before this existed (`forge escapes` infers).
       nestedCommitRanges: session.nestedCommitRanges ?? null,
+      // Informational change-size / complexity / cleanup rollup (null when unavailable).
+      quality: compactQualityDigest(opts.card?.quality),
     };
     return appendLines(
       path.join(forgeDirOf(opts, sessionDir), 'sessions.jsonl'),

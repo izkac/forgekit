@@ -19,6 +19,10 @@ the capability specs. See [references/runtime-integrity.md](../references/runtim
 
 {PRECHECK}   <!-- REQUIRED. Unfilled or still `{PRECHECK}` → return `NEEDS_CONTEXT`; nothing below substitutes for it. Paste `forge review-precheck` output verbatim. It carries integrity status, per-task red→green pairing, guard allowances, changed files, recorded reviews, and your review mode. -->
 
+## Quality summary (machine-measured — do not re-run)
+
+{QUALITY_SUMMARY}   <!-- coordinator: paste `forge quality summary` output (or `quality: off|unavailable`). Shows whole-change net SLOC, complexity deltas, duplication, per-group cleanup savings, and waivers. -->
+
 Everything in that block was computed by `forge` from the ledgers and git, and
 the verify phase has already run tier 3. **Do not re-run test suites, `forge
 spine|e2e|defer|integrity-check`, or ledger inspection** — re-running them
