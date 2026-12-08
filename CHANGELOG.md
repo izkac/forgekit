@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.75 — 2026-12-08
 
 - **Quality by construction.**
   - Hotspot ratchet: a prod function already at cyclomatic ≥ 40 or ≥ 200 SLOC may not grow (+1 branch or +10 SLOC is an `act` `hotspot_growth` item); shrinking one is recorded in `complexity.hotspotsReduced`. Thresholds `hotspotCyclomatic` / `hotspotSloc` / `hotspotGrowthSloc` are configurable.
