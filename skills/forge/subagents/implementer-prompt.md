@@ -52,6 +52,17 @@ quietly re-scoping it.
      executed run already contradicted, with what the evidence showed instead.
      An implementer that re-asserts one of these is repeating a refuted guess. -->
 
+## Quality context (rules the group-close gate checks)
+
+{QUALITY_CONTEXT}
+
+<!-- coordinator: paste `forge quality context --files <the unit's files, comma-separated> --text "<task text>"`,
+     or `quality: off`. -->
+
+Write to these rules from the first line, not only at the REFACTOR self-check. Before
+writing a new helper, open the reuse candidates above and use or extend one that fits.
+A listed hotspot must not grow: put new logic in a new function and call it.
+
 ## Forge constraints
 
 - Read and follow [references/tdd-core.md](./references/tdd-core.md) before any production code (full TDD skill only if stuck).

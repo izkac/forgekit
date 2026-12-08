@@ -5,8 +5,8 @@
 - [x] 1.2 Escape-hatch detector: `escape_hatch` items on added prod lines (eslint-disable*, @ts-ignore, @ts-expect-error, `as any`, `#[allow(…)]`, `.unwrap()`, `# type: ignore`, `# noqa`), justified → note, `.expect("…")` → note; empty catch in prod → act (tests not checked). Tests in `packages/cli/src/quality.test.mjs`.
 
 ## 2. Implementer brief context
-- [ ] 2.1 `forge quality context --files <a,b> [--text "<task text>"] [--session <id>] [--json]` in new `packages/cli/src/quality-context.mjs`, wired through `quality-cli.mjs`: code rules from resolved thresholds, hotspots in planned files, up to 8 reuse candidates (cross-directory match). Tests in `packages/cli/src/quality-context.test.mjs`.
-- [ ] 2.2 `{QUALITY_CONTEXT}` placeholder in `skills/forge/subagents/implementer-prompt.md`, fill instruction in `skills/forge/phases/implement.md`, rules + new item kinds in `skills/forge/references/quality.md`.
+- [x] 2.1 `forge quality context --files <a,b> [--text "<task text>"] [--session <id>] [--json]` in new `packages/cli/src/quality-context.mjs`, wired through `quality-cli.mjs`: code rules from resolved thresholds, hotspots in planned files, up to 8 reuse candidates (cross-directory match). Tests in `packages/cli/src/quality-context.test.mjs`.
+- [x] 2.2 `{QUALITY_CONTEXT}` placeholder in `skills/forge/subagents/implementer-prompt.md`, fill instruction in `skills/forge/phases/implement.md`, rules + new item kinds in `skills/forge/references/quality.md`.
 
 ## 3. Found / fixed / shipped
 - [ ] 3.1 `actFound`, `actFixed`, `actShipped`, `shippedBy` in `summarizeSessionQuality` groups/totals and `compactQualityDigest` (`packages/cli/src/quality-report.mjs`). Tests in `packages/cli/src/quality-score.test.mjs`.
