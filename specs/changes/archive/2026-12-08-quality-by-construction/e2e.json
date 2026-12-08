@@ -1,0 +1,11 @@
+{
+  "change": "quality-by-construction",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "quality-by-construction-loop",
+      "cmd": "node scripts/e2e/quality-by-construction.mjs",
+      "expect": "PASS: quality-by-construction"
+    }
+  ]
+}

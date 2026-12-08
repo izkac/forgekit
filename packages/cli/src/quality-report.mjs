@@ -120,6 +120,7 @@ function foldNestedReport(main, sub, rel) {
   }
   main.complexity.newOverThreshold.push(...sub.complexity.newOverThreshold.map((f) => ({ ...f, file: prefix(f.file) })));
   main.complexity.worsenedFunctions.push(...sub.complexity.worsenedFunctions.map((f) => ({ ...f, file: prefix(f.file) })));
+  main.complexity.hotspotsReduced.push(...(sub.complexity.hotspotsReduced ?? []).map((f) => ({ ...f, file: prefix(f.file) })));
   main.duplication.intraDiff.push(...sub.duplication.intraDiff);
   main.duplication.vsRepo.push(...sub.duplication.vsRepo);
   main.duplication.duplicatedLines += sub.duplication.duplicatedLines;
@@ -473,6 +474,111 @@ export function listGroupQualityReports(sessionDir) {
 
 const VERDICT_RANK = { clean: 0, note: 1, act: 2 };
 
+/**
+ * Act items a group's gate found (initial report), shipped (active report) and
+ * fixed by cleanup (only when re-assessed), in total and per item kind, with
+ * shipped counted by disposition.
+ * @param {Record<string, any>} report
+ */
+function groupActOutcome(report) {
+  const initial = actKinds(report.items);
+  const active = actKinds((report.after ?? report).items);
+  const fixedOf = (found, shipped) => (report.after ? Math.max(0, found - shipped) : 0);
+  /** @type {Record<string, { found: number, fixed: number, shipped: number }>} */
+  const byKind = {};
+  for (const kind of new Set([...Object.keys(initial), ...Object.keys(active)])) {
+    const found = initial[kind] ?? 0;
+    const shipped = active[kind] ?? 0;
+    byKind[kind] = { found, fixed: fixedOf(found, shipped), shipped };
+  }
+  const sum = (counts) => Object.values(counts).reduce((n, v) => n + v, 0);
+  const actFound = sum(initial);
+  const actShipped = sum(active);
+  const shippedBy = actShipped ? { [report.disposition?.status ?? 'none']: actShipped } : {};
+  return { actFound, actFixed: fixedOf(actFound, actShipped), actShipped, shippedBy, byKind };
+}
+
+/** The outcome-log fields of a summary, defaulted for summaries written before them. */
+function outcomeLogOf({
+  actFound = 0,
+  actFixed = 0,
+  actShipped = 0,
+  shippedBy = {},
+  actByKind = {},
+  shipped = [],
+  hotspotsReduced = 0,
+  briefContext = { briefs: 0, withQualityContext: 0 },
+}) {
+  return { actFound, actFixed, actShipped, shippedBy, actByKind, shipped, hotspotsReduced, briefContext };
+}
+
+/**
+ * What a group shipped and the reason it gave, for the durable log.
+ * @param {Record<string, any>} g a `summarizeSessionQuality` group row
+ */
+function shippedEntry(g) {
+  return {
+    group: g.group,
+    disposition: g.disposition ?? 'none',
+    reason: g.dispositionReason ? String(g.dispositionReason).slice(0, 200) : null,
+    kinds: Object.keys(g.byKind).filter((k) => g.byKind[k].shipped > 0).sort(),
+  };
+}
+
+/** Sum group act outcomes into session totals, per kind, plus what shipped and why. */
+function totalActOutcome(groups) {
+  const total = { actFound: 0, actFixed: 0, actShipped: 0, shippedBy: {}, actByKind: {}, shipped: [] };
+  const add = (target, counts) => {
+    for (const [k, n] of Object.entries(counts)) target[k] = (target[k] ?? 0) + n;
+  };
+  for (const g of groups) {
+    add(total, { actFound: g.actFound, actFixed: g.actFixed, actShipped: g.actShipped });
+    add(total.shippedBy, g.shippedBy);
+    for (const [kind, counts] of Object.entries(g.byKind)) add((total.actByKind[kind] ??= {}), counts);
+    if (g.actShipped > 0) total.shipped.push(shippedEntry(g));
+  }
+  return total;
+}
+
+/**
+ * One group's row in the session summary: active report size and verdict,
+ * disposition, cleanup savings and act outcomes.
+ * @param {string} group
+ * @param {Record<string, any>} report
+ */
+function groupSummaryRow(group, report) {
+  const active = report.after ?? report;
+  return {
+    group,
+    verdict: active.verdict ?? 'clean',
+    addedProdSloc: active.size?.prod?.addedSloc ?? 0,
+    deletedProdSloc: active.size?.prod?.deletedSloc ?? 0,
+    addedTestSloc: active.size?.tests?.addedSloc ?? 0,
+    actCount: (active.items ?? []).filter((i) => i.bucket === 'act').length,
+    disposition: report.disposition?.status ?? null,
+    dispositionReason: report.disposition?.reason ?? null,
+    cleanupSlocSaved: report.delta?.totalSlocSaved ?? 0,
+    ...groupActOutcome(report),
+  };
+}
+
+/**
+ * How many unit briefs exist and how many carry the `forge quality context` block.
+ * @param {string} sessionDir
+ */
+function briefContextCounts(sessionDir) {
+  const counts = { briefs: 0, withQualityContext: 0 };
+  const tasksDir = path.join(sessionDir, 'tasks');
+  if (!fs.existsSync(tasksDir)) return counts;
+  for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
+    const brief = path.join(tasksDir, entry.name, 'brief.md');
+    if (!entry.isDirectory() || !fs.existsSync(brief)) continue;
+    counts.briefs += 1;
+    if (fs.readFileSync(brief, 'utf8').includes('### Code rules (checked at group close)')) counts.withQualityContext += 1;
+  }
+  return counts;
+}
+
 /** Count act items by kind: `{ worsened_function: 4, duplicate_intra_diff: 2 }`. */
 function actKinds(items) {
   /** @type {Record<string, number>} */
@@ -580,11 +686,11 @@ export function renderSessionQualityMarkdown(summary) {
     `- **Groups assessed:** ${summary.groupsAssessed} · **Cleanup SLOC saved:** ${summary.cleanupSlocSaved}${summary.waived ? ' · **Waived:** yes' : ''}`,
   ];
   if (summary.groups.length > 0) {
-    lines.push('', '| Group | Verdict | Prod SLOC | Test SLOC | Act | Disposition | Saved |');
-    lines.push('| ----- | ------- | --------- | --------- | --- | ----------- | ----- |');
+    lines.push('', '| Group | Verdict | Prod SLOC | Test SLOC | Found | Fixed | Shipped | Disposition | Saved |');
+    lines.push('| ----- | ------- | --------- | --------- | ----- | ----- | ------- | ----------- | ----- |');
     for (const g of summary.groups) {
       lines.push(
-        `| ${g.group} | ${g.verdict} | +${g.addedProdSloc}/−${g.deletedProdSloc} | +${g.addedTestSloc} | ${g.actCount} | ${g.disposition ?? '—'} | ${g.cleanupSlocSaved} |`,
+        `| ${g.group} | ${g.verdict} | +${g.addedProdSloc}/−${g.deletedProdSloc} | +${g.addedTestSloc} | ${g.actFound} | ${g.actFixed} | ${g.actShipped} | ${g.disposition ?? '—'} | ${g.cleanupSlocSaved} |`,
       );
     }
   }
@@ -653,20 +759,10 @@ export function summarizeSessionQuality(opts) {
   const groups = [];
   for (const { group, report } of groupReports) {
     if (!report || report.available === false) continue;
-    const active = report.after ?? report;
-    const saved = report.delta?.totalSlocSaved ?? 0;
-    cleanupSlocSaved += saved;
-    if (report.disposition?.status === 'waived') waived = true;
-    groups.push({
-      group,
-      verdict: active.verdict ?? 'clean',
-      addedProdSloc: active.size?.prod?.addedSloc ?? 0,
-      deletedProdSloc: active.size?.prod?.deletedSloc ?? 0,
-      addedTestSloc: active.size?.tests?.addedSloc ?? 0,
-      actCount: (active.items ?? []).filter((i) => i.bucket === 'act').length,
-      disposition: report.disposition?.status ?? null,
-      cleanupSlocSaved: saved,
-    });
+    const row = groupSummaryRow(group, report);
+    cleanupSlocSaved += row.cleanupSlocSaved;
+    if (row.disposition === 'waived') waived = true;
+    groups.push(row);
   }
 
   const summary = {
@@ -683,6 +779,9 @@ export function summarizeSessionQuality(opts) {
     groupsAssessed: groups.length,
     cleanupSlocSaved,
     waived,
+    ...totalActOutcome(groups),
+    hotspotsReduced: main.complexity?.hotspotsReduced?.length ?? 0,
+    briefContext: briefContextCounts(sessionDir),
     groups,
   };
 
@@ -710,6 +809,7 @@ export function compactQualityDigest(summary) {
     cleanupSlocSaved: summary.cleanupSlocSaved ?? 0,
     groupsAssessed: summary.groupsAssessed ?? 0,
     waived: summary.waived === true,
+    ...outcomeLogOf(summary),
   };
 }
 

@@ -10,12 +10,27 @@ forge quality assess --group <name> [--tasks <ids>]     # writes tasks/<group>/q
 forge quality assess --session [--session <id>]         # whole-change rollup + whole-repo dup scan
 forge quality summary [--session <id>] [--json]         # renders quality-summary.{json,md}
 forge quality --range <a>..<b> [--json]                 # ad-hoc range check (no session needed)
+forge quality context --files <a,b> [--text "<task>"]  # implementer brief: rules, hotspots, reuse candidates
 ```
 
 ## Two buckets (`act` vs `note`)
 
-- **`act` (clear, fix before review):** intra-diff duplication, diff-vs-repo duplication (same area per group; whole repo once at verify), new/worsened functions over threshold (cyclomatic `≥ 15`, SLOC `> 60`, body nesting `≥ 4`), dead new private helpers/files, commented-out code, debug prints in non-CLI files, unregistered `TODO`/`FIXME`, and new test hygiene flaws (`.skip`/`.only`, sleeps, assertion-free new test files).
-- **`note` (reviewer judgment — never auto-cleaned):** single-use abstractions, scope-creep files outside `brief.md`/`tasks.md`, oversized groups (`> 600` added prod SLOC), new direct dependencies, new public exports, extreme test:prod ratios, empty `catch` hints, and smoke-level token/key patterns.
+- **`act` (clear, fix before review):** intra-diff duplication, diff-vs-repo duplication (same area per group; whole repo once at verify), new/worsened functions over threshold (cyclomatic `≥ 15`, SLOC `> 60`, body nesting `≥ 4`), dead new private helpers/files, commented-out code, debug prints in non-CLI files, unregistered `TODO`/`FIXME`, new test hygiene flaws (`.skip`/`.only`, sleeps, assertion-free new test files), `hotspot_growth` (growth by Δcyclomatic `≥ 1` or ΔSLOC `≥ 10` of a prod function that already had cyclomatic `≥ 40` or `≥ 200` SLOC; replaces `worsened_function` for it, and a shrink is recorded in `complexity.hotspotsReduced`), `escape_hatch` without a written reason on an added prod line (`eslint-disable*`, `@ts-ignore`, `@ts-expect-error`, `as any`, `#[allow(…)]`, `.unwrap()`, `# type: ignore`, `# noqa`; Rust `#[cfg(test)]` modules skipped), and an empty `catch` with no statement and no comment in a prod file.
+- **`note` (reviewer judgment — never auto-cleaned):** single-use abstractions, scope-creep files outside `brief.md`/`tasks.md`, oversized groups (`> 600` added prod SLOC), new direct dependencies, new public exports, extreme test:prod ratios, escape hatches with a reason (`why:` / `reason:` / `SAFETY:` comment on the same or previous line, or ` -- reason` on an eslint-disable line) and `.expect("…")`, and smoke-level token/key patterns.
+
+## Implementer brief context (`forge quality context`)
+
+`forge quality context --files <a,b> [--text "<task text>"] [--json]` fills the implementer brief's `{QUALITY_CONTEXT}` so code is written to the rules instead of cleaned afterwards:
+
+- **Code rules (checked at group close)** — worded from the resolved thresholds, so brief and gate never disagree.
+- **Hotspots in planned files** — existing prod functions at or over `hotspotCyclomatic` / `hotspotSloc`, with line, cyclomatic and SLOC; they must not grow.
+- **Reuse candidates** — up to 8 tracked prod source files (not tests, docs or config) or functions in them, under the planned files' top-level directory (the whole repo for a planned file at the repo root), that share a name word with the planned file names or identifiers in `--text` (backticked spans and `camelCase` / `snake_case` / dotted tokens). Heuristic; a bad match costs a brief line.
+
+Planned files that do not exist yet are listed as not found; the command never fails on them.
+
+## Outcome log
+
+`forge score --write` / `forge phase done` store each session's act outcomes in the `.forge/sessions.jsonl` quality digest: `actFound` / `actFixed` / `actShipped` / `shippedBy`, per-kind `actByKind`, `shipped` (group, disposition, reason, kinds), `hotspotsReduced` and `briefContext`. `forge analyze` reads them back as its "Quality gate" section; `forge fleet report` shows the `q found→fixed→shipped` suffix.
 
 ## Cleanup guardrails and fast-path skips
 
@@ -41,6 +56,9 @@ forge quality --range <a>..<b> [--json]                 # ad-hoc range check (no
     "minSloc": 30,
     "maxCyclomaticActionable": 15,
     "duplicateWindow": 6,
+    "hotspotCyclomatic": 40,
+    "hotspotSloc": 200,
+    "hotspotGrowthSloc": 10,
     "exclude": []
   }
 }

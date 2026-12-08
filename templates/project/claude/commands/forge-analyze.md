@@ -35,6 +35,7 @@ Patterns worth hunting (not a checklist — follow what the data shows):
 - **Cost per outcome** — `byPhase` and `totals` against grades. A phase eating most of the tokens for no grade improvement is a process finding.
 - **Model policy** — `dispatches.skipRate` is how often a dispatch had to be corrected or refused. Anything above zero means `forge resolve-model` is being skipped; zero *with no dispatches recorded at all* means the PreToolUse hook is not installed, which is a different finding entirely.
 - **Delegation** — `subagentsDispatched` against session grade, and `byModel` rows: which models actually ran, and did the sessions they ran in go better?
+- **Quality gate outcomes** — `quality` (text: the "Quality gate" section) logs what the group gate detected, what cleanup fixed and what shipped. In `quality.byKind`, a detector with a high ship rate and the same reasons in `recentShipped` is noise: name it and propose a threshold or rule change. A detector with a high fix rate is earning its place. Judge each shipped reason in `recentShipped`: "analyzer artifact" backed by evidence is fine, while "out of scope" repeated across sessions is debt being carried. `actPer1kProdSloc` compares sessions whose implementer briefs carried `forge quality context` against those whose briefs did not: if the with-context rate is not lower, the brief context is not changing how code gets written. `hotspotsReduced` counts hotspots that shrank, the ratchet working in reverse.
 
 For each pattern found: name the root cause and one concrete fix — a pace pref, a missing harness, a rule, a habit. No generic advice.
 
@@ -47,6 +48,7 @@ Write `.forge/reports/analysis-<YYYY-MM-DD>.md`:
 - **TL;DR** — 3 bullets max
 - **Coverage** — "N of M sessions carry metrics", stated before any aggregate
 - **Trend table** — session · date · grade · tokens · subagents · top deduction
+- **Quality gate** — found → fixed → shipped totals, the per-detector table, and which detectors to tune
 - **What's working** — keep doing
 - **What's broken** — each item with its concrete fix
 - **Next actions** — ranked, smallest-effective first

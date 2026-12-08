@@ -845,6 +845,7 @@ test('the review-yield table is a top-level `reviewYield` key, pace-keyed, with 
     'byModel',
     'byPhase',
     'reviewYield',
+    'quality',
     'dispatches',
     'verifyRuns',
     'grades',
@@ -1038,4 +1039,63 @@ test('verifyRuns: stays silent when full verify runs are under threshold or only
 
   const text = formatAnalysis(analysis);
   assert.doesNotMatch(text, /test-optimize analyze/);
+});
+
+/** A quality digest as `compactQualityDigest` writes one. */
+function qualityDigest(over) {
+  return {
+    addedProdSloc: 100, actFound: 0, actFixed: 0, actShipped: 0, shippedBy: {}, actByKind: {}, shipped: [],
+    hotspotsReduced: 0, briefContext: { briefs: 0, withQualityContext: 0 }, ...over,
+  };
+}
+
+test('quality gate: analyze aggregates detector outcomes, shipped reasons and the brief-context split', () => {
+  const cwd = project({
+    digests: [
+      digest('s1', {
+        endedAt: '2026-12-01T10:00:00Z',
+        quality: qualityDigest({
+          addedProdSloc: 200, actFound: 3, actFixed: 3, actByKind: { hotspot_growth: { found: 3, fixed: 3, shipped: 0 } },
+          hotspotsReduced: 1, briefContext: { briefs: 2, withQualityContext: 2 },
+        }),
+      }),
+      digest('s2', {
+        endedAt: '2026-12-02T10:00:00Z',
+        quality: qualityDigest({
+          addedProdSloc: 400, actFound: 2, actShipped: 2, shippedBy: { 'report-only': 2 },
+          actByKind: { escape_hatch: { found: 2, fixed: 0, shipped: 2 } },
+          shipped: [{ group: '01-a', disposition: 'report-only', reason: 'lint rule is wrong', kinds: ['escape_hatch'] }],
+        }),
+      }),
+      digest('s3', { endedAt: '2026-12-03T10:00:00Z', quality: { netSloc: 5 } }),
+    ],
+  });
+  const q = buildAnalysis({ cwd }).quality;
+  assert.equal(q.sessions, 2);
+  assert.deepEqual([q.found, q.fixed, q.shipped], [5, 3, 2]);
+  assert.equal(q.fixRate, 0.6);
+  assert.deepEqual(q.shippedBy, { 'report-only': 2 });
+  assert.deepEqual(q.byKind.hotspot_growth, { found: 3, fixed: 3, shipped: 0, fixRate: 1 });
+  assert.equal(q.byKind.escape_hatch.shipped, 2);
+  assert.equal(q.hotspotsReduced, 1);
+  assert.deepEqual(q.actPer1kProdSloc, {
+    withContext: { sessions: 1, rate: 15 },
+    withoutContext: { sessions: 1, rate: 5 },
+  });
+  assert.deepEqual(q.recentShipped, [
+    { slug: 's2', group: '01-a', disposition: 'report-only', reason: 'lint rule is wrong', kinds: ['escape_hatch'] },
+  ]);
+
+  const text = formatAnalysis(buildAnalysis({ cwd }));
+  assert.match(text, /Quality gate: 5 act item\(s\) found over 2 session\(s\) — 3 fixed \(60%\), 2 shipped \(report-only 2\); 1 hotspot\(s\) shrank/);
+  assert.match(text, /hotspot_growth\s+3\s+3\s+0\s+100%/);
+  assert.match(text, /escape_hatch\s+2\s+0\s+2\s+0%/);
+  assert.match(text, /s2\/01-a  report-only  \[escape_hatch\] — lint rule is wrong/);
+});
+
+test('quality gate: analyze says so when no session carries the outcome counts', () => {
+  const cwd = project({ digests: [digest('s1', { quality: { netSloc: 5 } })] });
+  const a = buildAnalysis({ cwd });
+  assert.equal(a.quality.sessions, 0);
+  assert.match(formatAnalysis(a), /Quality gate: no analyzed session carries found\/fixed\/shipped outcomes yet/);
 });

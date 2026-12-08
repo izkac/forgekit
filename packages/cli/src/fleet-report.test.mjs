@@ -398,3 +398,28 @@ test('a rule-3 digest line and one written by the current rule are reported as m
   assert.equal(report.totals.reviews.mixedRules, true);
   assert.match(formatFleetReport(report), /mixed census rules/i);
 });
+
+test('session lines end with act items found, fixed and shipped; projects total them; old digests show nothing', () => {
+  const p = makeProject('volo', {
+    scores: [
+      { sessionId: 's1', slug: 'gate', score: 90, grade: 'A', caps: [], deductions: [] },
+      { sessionId: 's2', slug: 'old', score: 80, grade: 'B', caps: [], deductions: [] },
+      { sessionId: 's3', slug: 'clean', score: 95, grade: 'A', caps: [], deductions: [] },
+    ],
+    digests: [
+      { sessionId: 's1', quality: { actFound: 19, actFixed: 6, actShipped: 13, shippedBy: { 'report-only': 13 } } },
+      { sessionId: 's2', quality: { netSloc: 10 } },
+      { sessionId: 's3', quality: { actFound: 2, actFixed: 2, actShipped: 0, shippedBy: {} } },
+    ],
+  });
+  const report = buildFleetReport([p]);
+  const [project] = report.projects;
+  assert.deepEqual(project.quality, { actFound: 21, actFixed: 8, actShipped: 13 });
+  assert.equal(project.sessions[1].quality, null);
+
+  const lines = formatFleetReport(report).split('\n');
+  assert.ok(lines.find((l) => l.includes('gate')).endsWith('q 19→fixed 6→shipped 13 (report-only 13)'));
+  assert.ok(lines.find((l) => l.includes('clean')).endsWith('q 2→fixed 2→shipped 0'));
+  assert.ok(!lines.find((l) => l.includes(' old ')).includes('q '));
+  assert.match(lines.find((l) => l.startsWith('volo')), /q 21→fixed 8→shipped 13$/);
+});

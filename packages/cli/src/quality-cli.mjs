@@ -8,6 +8,7 @@
  *   forge quality summary [--session <id>] [--json]
  *   forge quality --worktree [--session <id>] [--json]
  *   forge quality --range <a>..<b> [--json]
+ *   forge quality context --files <a,b> [--text "<task text>"] [--session <id>] [--json]
  */
 
 import path from 'node:path';
@@ -19,6 +20,7 @@ import { collectPlanFacts } from './plan-facts.mjs';
 import { isHighRiskText } from './preferences.mjs';
 import { assessRange } from './quality.mjs';
 import { resolveQualityConfig } from './quality-config.mjs';
+import { buildQualityContext, renderQualityContextMarkdown } from './quality-context.mjs';
 import {
   assessGroup,
   collectPreviousGroupFileHashes,
@@ -36,9 +38,11 @@ const USAGE = `Usage:
   forge quality summary [--session <id>] [--json]
   forge quality --worktree [--session <id>] [--json]
   forge quality --range <a>..<b> [--json]
+  forge quality context --files <a,b> [--text "<task text>"] [--session <id>] [--json]
 `;
 
 const VALID_DISPOSITIONS = new Set(['report-only', 'reverted', 'applied', 'none-needed']);
+const VALUE_FLAGS = { '--group': 'group', '--tasks': 'tasks', '--range': 'range', '--reason': 'reason', '--text': 'text' };
 
 /**
  * Parse `forge quality` CLI arguments.
@@ -54,6 +58,8 @@ export function parseQualityArgs(argv) {
     disposition: null,
     reason: null,
     worktree: false,
+    files: null,
+    text: null,
     sessionScope: false,
     json: false,
     md: false,
@@ -72,15 +78,13 @@ export function parseQualityArgs(argv) {
     else if (a === '--json') opts.json = true;
     else if (a === '--md') opts.md = true;
     else if (a === '--worktree') opts.worktree = true;
-    else if (a === '--group' && argv[i + 1]) opts.group = argv[(i += 1)];
-    else if (a === '--tasks' && argv[i + 1]) opts.tasks = argv[(i += 1)];
-    else if (a === '--range' && argv[i + 1]) opts.range = argv[(i += 1)];
+    else if (VALUE_FLAGS[a] && argv[i + 1]) opts[VALUE_FLAGS[a]] = argv[(i += 1)];
+    else if (a === '--files' && argv[i + 1]) opts.files = argv[(i += 1)].split(',').map((f) => f.trim()).filter(Boolean);
     else if (a === '--disposition' && argv[i + 1]) {
       const val = argv[(i += 1)];
       if (!VALID_DISPOSITIONS.has(val)) throw new Error(`Invalid --disposition: ${val}`);
       opts.disposition = val;
-    } else if (a === '--reason' && argv[i + 1]) opts.reason = argv[(i += 1)];
-    else if (a === '--session') {
+    } else if (a === '--session') {
       const next = argv[i + 1];
       if (next && !next.startsWith('-')) {
         opts.sessionId = next;
@@ -140,6 +144,26 @@ function emitFormatted(report, opts, listItems = false) {
   }
 }
 
+/**
+ * `forge quality context`: code rules, hotspots and reuse candidates for an implementer brief.
+ * @param {string} cwd
+ * @param {ReturnType<typeof parseQualityArgs>} opts
+ */
+function runContext(cwd, opts) {
+  if (!opts.files?.length) {
+    process.stderr.write(`forge quality context: --files <a,b> is required
+${USAGE}`);
+    process.exit(1);
+  }
+  let session = null;
+  if (opts.sessionId) session = loadSession(resolveSessionOrExit(opts.sessionId, { command: 'forge quality context', strict: false })).session;
+  const qcfg = resolveQualityConfig({ cwd, session });
+  const ctx = buildQualityContext({ cwd, files: opts.files, text: opts.text ?? '', thresholds: qcfg.thresholds, exclude: qcfg.exclude });
+  process.stdout.write(opts.json ? `${JSON.stringify(ctx, null, 2)}
+` : renderQualityContextMarkdown(ctx));
+  process.exit(0);
+}
+
 function runCli() {
   let opts;
   try {
@@ -155,6 +179,8 @@ function runCli() {
   }
 
   const cwd = REPO_ROOT;
+
+  if (opts.subcommand === 'context') runContext(cwd, opts);
 
   // 1. Session-less `--range <a>..<b>`
   if (opts.range) {

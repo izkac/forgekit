@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 
 import { formatScorecardMarkdown, scoreSession, writeSessionScorecard } from './score.mjs';
 import { readLedger } from './ledger.mjs';
-import { assessGroup } from './quality-report.mjs';
+import { assessGroup, compactQualityDigest, summarizeSessionQuality } from './quality-report.mjs';
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -115,6 +115,14 @@ test('scoreSession and writeSessionScorecard include informational quality rollu
       cleanupSlocSaved: 1,
       groupsAssessed: 1,
       waived: false,
+      actFound: 1,
+      actFixed: 1,
+      actShipped: 0,
+      shippedBy: {},
+      actByKind: { dead_new_symbol: { found: 1, fixed: 1, shipped: 0 } },
+      shipped: [],
+      hotspotsReduced: 0,
+      briefContext: { briefs: 0, withQualityContext: 0 },
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -127,6 +135,94 @@ test('scoreSession degrades quality cleanly when baseCommit is null', () => {
     const card = scoreSession({ cwd: dir, sessionDir, session });
     assert.equal(card.quality.available, false);
     assert.ok(typeof card.quality.reason === 'string' && card.quality.reason.length > 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Write a synthetic group `quality.json` with `found` initial and optional re-assessed act items. */
+function writeGroupReport(sessionDir, group, { found, shipped = null, disposition = null }) {
+  const acts = (n) => Array.from({ length: n }, (_, i) => ({ bucket: 'act', kind: 'dead_code', file: 'src/a.mjs', line: i + 1 }));
+  const report = {
+    available: true,
+    verdict: found ? 'act' : 'clean',
+    items: acts(found),
+    ...(shipped === null ? {} : { after: { available: true, verdict: shipped ? 'act' : 'clean', items: acts(shipped) } }),
+    ...(disposition ? { disposition: { status: disposition } } : {}),
+  };
+  fs.mkdirSync(path.join(sessionDir, 'tasks', group), { recursive: true });
+  fs.writeFileSync(path.join(sessionDir, 'tasks', group, 'quality.json'), JSON.stringify(report), 'utf8');
+}
+
+test('session quality reports act items found, fixed and shipped per group and in total', () => {
+  const { dir, sessionDir, session } = makeScoredRepo({ withBaseCommit: true });
+  try {
+    writeGroupReport(sessionDir, '01-cleaned', { found: 5, shipped: 2, disposition: 'applied' });
+    writeGroupReport(sessionDir, '02-kept', { found: 3, disposition: 'report-only' });
+    writeGroupReport(sessionDir, '03-clean', { found: 0 });
+
+    const summary = summarizeSessionQuality({ cwd: dir, sessionDir, session });
+    const byGroup = Object.fromEntries(summary.groups.map((g) => [g.group, g]));
+    assert.deepEqual(
+      ['actFound', 'actFixed', 'actShipped', 'shippedBy'].map((k) => byGroup['01-cleaned'][k]),
+      [5, 3, 2, { applied: 2 }],
+    );
+    assert.deepEqual(
+      ['actFound', 'actFixed', 'actShipped', 'shippedBy'].map((k) => byGroup['02-kept'][k]),
+      [3, 0, 3, { 'report-only': 3 }],
+    );
+    assert.deepEqual(byGroup['03-clean'].shippedBy, {});
+    assert.deepEqual(
+      ['actFound', 'actFixed', 'actShipped', 'shippedBy'].map((k) => summary[k]),
+      [8, 3, 5, { applied: 2, 'report-only': 3 }],
+    );
+
+    const digest = compactQualityDigest(summary);
+    assert.deepEqual(
+      ['actFound', 'actFixed', 'actShipped', 'shippedBy'].map((k) => digest[k]),
+      [8, 3, 5, { applied: 2, 'report-only': 3 }],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the digest logs act outcomes per detector kind, shipped reasons and brief quality context', async () => {
+  const { renderSessionQualityMarkdown } = await import('./quality-report.mjs');
+  const { dir, sessionDir, session } = makeScoredRepo({ withBaseCommit: true });
+  try {
+    const item = (kind, line) => ({ bucket: 'act', kind, file: 'src/a.mjs', line });
+    fs.mkdirSync(path.join(sessionDir, 'tasks', '01-gate'), { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionDir, 'tasks', '01-gate', 'quality.json'),
+      JSON.stringify({
+        available: true,
+        verdict: 'act',
+        items: [item('hotspot_growth', 1), item('hotspot_growth', 2), item('escape_hatch', 3), { bucket: 'note', kind: 'new_public_export' }],
+        after: { available: true, verdict: 'act', items: [item('escape_hatch', 3)] },
+        disposition: { status: 'report-only', reason: 'lint rule is wrong here' },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(sessionDir, 'tasks', '01-gate', 'brief.md'), '# Brief\n\n### Code rules (checked at group close)\n- x\n', 'utf8');
+    fs.mkdirSync(path.join(sessionDir, 'tasks', '02-plain'), { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'tasks', '02-plain', 'brief.md'), '# Brief\n\nno context\n', 'utf8');
+
+    const { card } = writeSessionScorecard({ cwd: dir, sessionDir, session });
+    const q = readLedger(path.join(dir, '.forge', 'sessions.jsonl')).at(-1).quality;
+    assert.deepEqual(q.actByKind, {
+      hotspot_growth: { found: 2, fixed: 2, shipped: 0 },
+      escape_hatch: { found: 1, fixed: 0, shipped: 1 },
+    });
+    assert.deepEqual(q.shipped, [
+      { group: '01-gate', disposition: 'report-only', reason: 'lint rule is wrong here', kinds: ['escape_hatch'] },
+    ]);
+    assert.equal(q.hotspotsReduced, 0);
+    assert.deepEqual(q.briefContext, { briefs: 2, withQualityContext: 1 });
+
+    const md = renderSessionQualityMarkdown(card.quality);
+    assert.match(md, /\| Group \| Verdict \| Prod SLOC \| Test SLOC \| Found \| Fixed \| Shipped \| Disposition \| Saved \|/);
+    assert.match(md, /\| 01-gate \| act \| [^|]+ \| [^|]+ \| 3 \| 2 \| 1 \| report-only \|/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
