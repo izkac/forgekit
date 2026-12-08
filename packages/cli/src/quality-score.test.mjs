@@ -119,6 +119,10 @@ test('scoreSession and writeSessionScorecard include informational quality rollu
       actFixed: 1,
       actShipped: 0,
       shippedBy: {},
+      actByKind: { dead_new_symbol: { found: 1, fixed: 1, shipped: 0 } },
+      shipped: [],
+      hotspotsReduced: 0,
+      briefContext: { briefs: 0, withQualityContext: 0 },
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -178,6 +182,47 @@ test('session quality reports act items found, fixed and shipped per group and i
       ['actFound', 'actFixed', 'actShipped', 'shippedBy'].map((k) => digest[k]),
       [8, 3, 5, { applied: 2, 'report-only': 3 }],
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the digest logs act outcomes per detector kind, shipped reasons and brief quality context', async () => {
+  const { renderSessionQualityMarkdown } = await import('./quality-report.mjs');
+  const { dir, sessionDir, session } = makeScoredRepo({ withBaseCommit: true });
+  try {
+    const item = (kind, line) => ({ bucket: 'act', kind, file: 'src/a.mjs', line });
+    fs.mkdirSync(path.join(sessionDir, 'tasks', '01-gate'), { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionDir, 'tasks', '01-gate', 'quality.json'),
+      JSON.stringify({
+        available: true,
+        verdict: 'act',
+        items: [item('hotspot_growth', 1), item('hotspot_growth', 2), item('escape_hatch', 3), { bucket: 'note', kind: 'new_public_export' }],
+        after: { available: true, verdict: 'act', items: [item('escape_hatch', 3)] },
+        disposition: { status: 'report-only', reason: 'lint rule is wrong here' },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(sessionDir, 'tasks', '01-gate', 'brief.md'), '# Brief\n\n### Code rules (checked at group close)\n- x\n', 'utf8');
+    fs.mkdirSync(path.join(sessionDir, 'tasks', '02-plain'), { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'tasks', '02-plain', 'brief.md'), '# Brief\n\nno context\n', 'utf8');
+
+    const { card } = writeSessionScorecard({ cwd: dir, sessionDir, session });
+    const q = readLedger(path.join(dir, '.forge', 'sessions.jsonl')).at(-1).quality;
+    assert.deepEqual(q.actByKind, {
+      hotspot_growth: { found: 2, fixed: 2, shipped: 0 },
+      escape_hatch: { found: 1, fixed: 0, shipped: 1 },
+    });
+    assert.deepEqual(q.shipped, [
+      { group: '01-gate', disposition: 'report-only', reason: 'lint rule is wrong here', kinds: ['escape_hatch'] },
+    ]);
+    assert.equal(q.hotspotsReduced, 0);
+    assert.deepEqual(q.briefContext, { briefs: 2, withQualityContext: 1 });
+
+    const md = renderSessionQualityMarkdown(card.quality);
+    assert.match(md, /\| Group \| Verdict \| Prod SLOC \| Test SLOC \| Found \| Fixed \| Shipped \| Disposition \| Saved \|/);
+    assert.match(md, /\| 01-gate \| act \| [^|]+ \| [^|]+ \| 3 \| 2 \| 1 \| report-only \|/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

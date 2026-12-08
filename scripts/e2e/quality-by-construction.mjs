@@ -12,6 +12,7 @@
  *   3. cleanup moves the branch out, the re-assess keeps the escape hatch
  *      report-only → found 2, fixed 1, shipped 1
  *   4. `forge quality summary` and the `sessions.jsonl` digest carry the counts
+ *   4b. the digest logs per-detector outcomes and the shipped reason; `forge analyze` reports them
  *   5. `forge fleet report` ends the session line with `q 2→fixed 1→shipped 1 (report-only 1)`
  *
  * Prints `PASS: quality-by-construction` on success.
@@ -113,6 +114,19 @@ try {
   forge(p.dir, ['score', '--write', '--session', p.sessionId]);
   const digest = fs.readFileSync(path.join(p.dir, '.forge', 'sessions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
   assert.deepEqual(counts(digest.quality), [2, 1, 1, { 'report-only': 1 }]);
+  // 4b. The outcome log keeps per-detector results and the shipped reason; forge analyze reads it back.
+  assert.deepEqual(digest.quality.actByKind, {
+    hotspot_growth: { found: 1, fixed: 1, shipped: 0 },
+    escape_hatch: { found: 1, fixed: 0, shipped: 1 },
+  });
+  assert.deepEqual(digest.quality.shipped.map((s) => [s.disposition, s.kinds, s.reason]), [
+    ['report-only', ['escape_hatch'], 'lint rule is wrong for this mutable counter'],
+  ]);
+  const analysis = JSON.parse(forge(p.dir, ['analyze', '--json']));
+  assert.equal(analysis.quality.byKind.hotspot_growth.fixRate, 1);
+  assert.equal(analysis.quality.byKind.escape_hatch.shipped, 1);
+  assert.equal(analysis.quality.recentShipped[0].reason, 'lint rule is wrong for this mutable counter');
+  assert.match(forge(p.dir, ['analyze']), /Quality gate: 2 act item\(s\) found over 1 session\(s\) — 1 fixed \(50%\), 1 shipped \(report-only 1\)/);
 
   // 5. Fleet report shows the outcome on the session line and in the project total.
   const fleet = forge(p.dir, ['fleet', 'report']).split('\n');
