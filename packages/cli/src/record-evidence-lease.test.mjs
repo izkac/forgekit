@@ -189,7 +189,16 @@ test('a busy later lease releases an earlier one already taken, and nothing is s
   assert.equal(fs.existsSync(leasePathFor(dir, 'tier3')), false);
   assert.equal(fs.existsSync(marker), false);
   assert.equal(fs.existsSync(ledger), false, 'no ledger line');
-  assert.equal(JSON.parse(fs.readFileSync(leasePathFor(dir, 'db'), 'utf8')).pid, child.pid);
+  // Under load the holder can reach its HOLD_MS release before this check: then db is gone, and
+  // `released` (written before release) proves the holder let it go, not the busy run.
+  let holderPid = null;
+  try {
+    holderPid = JSON.parse(fs.readFileSync(leasePathFor(dir, 'db'), 'utf8')).pid;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (holderPid === null) assert.ok(fs.existsSync(path.join(dir, 'released')), 'db vanished before its holder released it');
+  else assert.equal(holderPid, child.pid);
   assert.equal(await exited, 0);
 });
 
