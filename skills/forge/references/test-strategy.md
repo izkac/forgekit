@@ -21,6 +21,8 @@ Before marking a task complete, run the **narrowest** command that proves **this
 - Changed test file(s) + directly related tests in the same module/directory
 - Subpath or pattern filter when the runner supports it
 - **Not** the full workspace suite by default
+- **Not a whole package either.** `cargo test -p <crate>`, `npm test -w <pkg>` or `pytest tests/` is the group tier's job (group close) or tier 3's, not a task's. Tier 2 is a filter: a test file, module or name pattern, e.g. `cargo test -p helm-core --lib keymap::`, not `cargo test -p helm-core`. A `tasks.md` line like "verify `cargo test -p X`" names the group or verify check, not the task's command.
+- **The command runs again and again:** red, green, then a green re-stamp after every quality or review fix. A 10-minute package suite costs an hour per task. Measured: one helm task stamped two whole crates five times, 2 to 12.5 minutes a run.
 
 Record in `.forge/sessions/<id>/tasks/<nn>-<slug>/test-evidence.md`. See [test-evidence.md](./test-evidence.md).
 

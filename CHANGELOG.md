@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Task test runs stay narrow.** A whole package suite (`cargo test -p <crate>`, `npm test -w <pkg>`) is no longer acceptable as a task's tier-2 command. The coordinator names a filter for each task's tests in the brief, and the implementer narrows a package-wide command it is given. Whole-package runs belong to the group close. Measured on a helm session: one task stamped two whole crates five times (red, green and re-stamps after fixes), 2 to 12.5 minutes a run.
+
 ## 0.3.77 — 2026-12-09
 
 - **Same-name functions no longer trip a false `worsened_function`.** The quality detector paired functions between base and head by bare name, last one winning, so a file with two `fn new` (different impl blocks) compared an unchanged 57-line `new` against the other 39-line one and flagged growth. Same-name functions now pair with an unchanged twin first, then in file order.
