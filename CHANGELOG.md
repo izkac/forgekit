@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.77 — 2026-12-09
 
 - **Same-name functions no longer trip a false `worsened_function`.** The quality detector paired functions between base and head by bare name, last one winning, so a file with two `fn new` (different impl blocks) compared an unchanged 57-line `new` against the other 39-line one and flagged growth. Same-name functions now pair with an unchanged twin first, then in file order.
 - **How to judge an `act` item.** `references/quality.md` ("Is an act item real?"), the implementer prompt and the group-close step now say how to tell a real item from a detector false positive (check the line in `git diff`) and how to waive one with evidence, instead of leaving the agent to guess.
