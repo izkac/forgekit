@@ -1528,6 +1528,33 @@ export function checkTaskGates({ cwd, sessionDir, session }) {
 /** Quality dispositions that address a group's `act` items. */
 export const QUALITY_DISPOSITIONS = new Set(['applied', 'reverted', 'report-only', 'none-needed', 'waived']);
 
+/** @param {string} cwd @param {string} sessionDir @param {Record<string, any>} session */
+function qualityEnabled(cwd, sessionDir, session) {
+  try {
+    return resolveQualityConfig({ cwd, forgeDir: path.resolve(sessionDir, '..', '..'), session }).enabled;
+  } catch {
+    // why: an unreadable preferences file must not throw the integrity gate; the project kill switch still decides
+    return loadProjectConfig(cwd)?.quality?.enabled !== false;
+  }
+}
+
+/**
+ * The gate problem of one group's quality report, or null.
+ * @param {string} group @param {string} qPath
+ */
+function reportProblem(group, qPath) {
+  let report;
+  try {
+    report = readJson(qPath);
+  } catch (err) {
+    return `group ${group}: unreadable quality.json (${err instanceof Error ? err.message : err}) — re-run forge quality assess --group ${group}`;
+  }
+  const active = report?.after ?? report;
+  if (active?.verdict !== 'act' || QUALITY_DISPOSITIONS.has(report?.disposition?.status)) return null;
+  const act = (active?.items ?? []).filter((i) => i.bucket === 'act').length;
+  return `group ${group}: ${act} act quality item(s) with no disposition — clean and re-assess, record report-only/reverted with a reason, or run forge group close --group ${group} --quality-waived "<reason>"`;
+}
+
 /**
  * Every reviewed group went through the group quality gate: no `act` items
  * left without a disposition, and no group review without a group close.
@@ -1535,44 +1562,20 @@ export const QUALITY_DISPOSITIONS = new Set(['applied', 'reverted', 'report-only
  *
  * @param {{ cwd: string, sessionDir: string, session: Record<string, any> }} opts
  */
-export function checkGroupQuality({ cwd, sessionDir, session }) {
+function checkGroupQuality({ cwd, sessionDir, session }) {
+  const tasksDir = path.join(sessionDir, 'tasks');
+  if (!fs.statSync(tasksDir, { throwIfNoEntry: false })?.isDirectory()) return { problems: [] };
+  if (!qualityEnabled(cwd, sessionDir, session)) return { problems: [] };
   /** @type {string[]} */
   const problems = [];
-  const forgeDir = path.resolve(sessionDir, '..', '..');
-  let enabled;
-  try {
-    enabled = resolveQualityConfig({ cwd, forgeDir, session }).enabled;
-  } catch {
-    // why: an unreadable preferences file must not throw the integrity gate; the project kill switch still decides
-    enabled = loadProjectConfig(cwd)?.quality?.enabled !== false;
-  }
-  if (!enabled) return { problems };
-  const tasksDir = path.join(sessionDir, 'tasks');
-  const groups = fs.statSync(tasksDir, { throwIfNoEntry: false })?.isDirectory()
-    ? fs.readdirSync(tasksDir, { withFileTypes: true }).filter((d) => d.isDirectory())
-    : [];
-  for (const { name: group } of groups) {
-    const qPath = path.join(tasksDir, group, 'quality.json');
-    if (fs.existsSync(qPath)) {
-      let report;
-      try {
-        report = readJson(qPath);
-      } catch (err) {
-        problems.push(`group ${group}: unreadable quality.json (${err instanceof Error ? err.message : err}) — re-run forge quality assess --group ${group}`);
-        continue;
-      }
-      const active = report?.after ?? report;
-      const act = (active?.items ?? []).filter((i) => i.bucket === 'act').length;
-      if (active?.verdict === 'act' && !QUALITY_DISPOSITIONS.has(report?.disposition?.status)) {
-        problems.push(
-          `group ${group}: ${act} act quality item(s) with no disposition — clean and re-assess, record report-only/reverted with a reason, or run forge group close --group ${group} --quality-waived "<reason>"`,
-        );
-      }
-    } else if (fs.existsSync(path.join(tasksDir, group, 'group-review.md')) && !session.qualityGate?.[group]) {
-      problems.push(
-        `group ${group} was reviewed but never closed with forge group close — its quality gate never ran; run forge group close --group ${group} (or --quality-waived "<reason>")`,
-      );
-    }
+  for (const d of fs.readdirSync(tasksDir, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+    const qPath = path.join(tasksDir, d.name, 'quality.json');
+    const problem = fs.existsSync(qPath)
+      ? reportProblem(d.name, qPath)
+      : fs.existsSync(path.join(tasksDir, d.name, 'group-review.md')) && !session.qualityGate?.[d.name]
+        ? `group ${d.name} was reviewed but never closed with forge group close — its quality gate never ran; run forge group close --group ${d.name} (or --quality-waived "<reason>")`
+        : null;
+    if (problem) problems.push(problem);
   }
   return { problems };
 }
