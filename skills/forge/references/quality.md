@@ -43,7 +43,7 @@ Planned files that do not exist yet are listed as not found; the command never f
    - `quality.cleanup` is `report-only` or `off`, or
    - `git.checkpoint` is `off` (no clean rollback point — fallback cleaner defaults to report-only).
 3. **Rollback safety when eligible:** checkpoint the implementer's green state first, run one cleaner pass, re-prove with `forge evidence --tier3 --scope group`, and re-assess (`before → after` delta). If tests turn red, `git restore` back to the pre-clean checkpoint, mark `reverted`, and pass the report to the reviewer.
-4. **Hard gate on process, advisory on numbers:** `forge group close` refuses before committing only on missing/stale `quality.json` (`diffHash`), unaddressed `act` items without disposition/waiver, or applied cleanup lacking a newer green `--scope group` stamp. Refusals log a `group-quality` gate fire.
+4. **Hard gate on process, advisory on numbers:** `forge group close` refuses before committing only on missing/stale `quality.json` (`diffHash`), unaddressed `act` items without disposition/waiver, or applied cleanup lacking a newer green `--scope group` stamp. Refusals log a `group-quality` gate fire. On the default branch, where the checkpoint refuses to commit, `forge group close` still runs and records the gate (`session.qualityGate`) and leaves the commit to you. `forge integrity-check` (and so `forge phase done`) refuses a group whose `act` items have no disposition, or a reviewed group that never went through `forge group close`.
 
 ## Configuration (on by default)
 
