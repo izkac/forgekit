@@ -90,6 +90,25 @@ function controlDepth(f) {
   return Math.min(Math.max(0, f.max_depth - 1), Math.max(0, f.cyclomatic - 1));
 }
 
+function groupByName(functions) {
+  const pool = new Map();
+  for (const f of functions) pool.set(f.name, [...(pool.get(f.name) ?? []), f]);
+  return pool;
+}
+
+/**
+ * Base twin of a head function. Names repeat in one file (Rust's several `new`
+ * in different impl blocks), so an unchanged same-name twin wins, then file
+ * order; each base function pairs once.
+ * ponytail: no impl/class scoping; pair by qualified name if a language needs it
+ */
+function takeBaseMatch(pool, fn) {
+  const list = pool.get(fn.name);
+  if (!list?.length) return undefined;
+  const same = list.findIndex((f) => f.cyclomatic === fn.cyclomatic && f.sloc === fn.sloc);
+  return list.splice(same >= 0 ? same : 0, 1)[0];
+}
+
 /**
  * Hotspot ratchet: an already-oversized prod function may not grow at all
  * (+1 branch is how 159 became 161); new logic belongs in a helper. Records a
@@ -159,10 +178,10 @@ export function detectComplexityDelta(records, thresholds) {
       ? analyzeFileComplexity(rec.entry.path, rec.baseContent, rec.ext)
       : { imports: 0, max_depth: 0, total_branches: 0, functions: [] };
 
-    const baseByName = new Map(baseCx.functions.map((f) => [f.name, f]));
+    const basePool = groupByName(baseCx.functions);
 
     for (const fn of headCx.functions) {
-      const prev = baseByName.get(fn.name);
+      const prev = takeBaseMatch(basePool, fn);
       const bodyDepth = controlDepth(fn);
       const prevBodyDepth = prev ? controlDepth(prev) : 0;
       if (!prev) {

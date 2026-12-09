@@ -496,6 +496,29 @@ test('worsened_function ignores tiny edits to already-long functions but flags c
   }
 });
 
+test('same-name functions in one file pair with their own base twin (Rust-style several `new`)', () => {
+  const dir = makeTempRepo();
+  try {
+    const long = Array.from({ length: 70 }, (_, i) => `    const v${i} = ${i};`).join('\n');
+    const src = [
+      'export class Plan {',
+      `  build(x) {\n${long}\n    return x;\n  }`,
+      '}',
+      'export class Engine {',
+      '  build() { return 1; }',
+      '}',
+    ].join('\n') + '\n';
+    writeRel(dir, 'src/two.mjs', src);
+    const base = commitAll(dir, 'base');
+    // Only a new line above both: the long `build` moves but does not change.
+    writeRel(dir, 'src/two.mjs', `export const added = 1;\n${src}`);
+    const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    assert.equal(report.complexity.worsenedFunctions.length, 0, JSON.stringify(report.complexity.worsenedFunctions));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('test-file duplicate_intra_diff is demoted to note while prod duplicate_intra_diff stays act', () => {
   const dir = makeTempRepo();
   try {
