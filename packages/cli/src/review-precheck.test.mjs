@@ -38,6 +38,8 @@ function makeProject({ groupReview, selfCheck = false } = {}) {
     resolvedCeremony: 'full',
     baseCommit,
     features: { tddEvidence: true },
+    // group-01-a went through `forge group close` (its quality gate is on record).
+    qualityGate: { 'group-01-a': { at: '2026-09-04T00:00:03Z', line: 'skipped (docs-only / no behavior tasks)' } },
   };
   fs.mkdirSync(path.join(sessionDir, 'tasks', '1.1'), { recursive: true });
   fs.mkdirSync(path.join(sessionDir, 'tasks', '1.2'), { recursive: true });

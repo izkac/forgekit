@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The group quality gate can no longer be skipped silently.**
+  - `forge group close` on the default branch skips only the commit: the quality gate still runs and is recorded on the session, so working on `main` is no reason to bypass the close.
+  - `forge integrity-check` / `forge phase done` refuse a group whose `act` items have no disposition, or a reviewed group that never went through `forge group close` (quality `enabled: false` turns both off).
+- **Review rejections are counted from earlier-round files.** `group-review-round1.md`, `group-review-round-2.md`, `group-review-r1.md` and `final-review-r1.md` each count as a rejection unless that round approved; before, a session with three rejected rounds logged 0 rejections.
+
 ## 0.3.75 — 2026-12-08
 
 - **Quality by construction.**

@@ -36,7 +36,8 @@ import { spawnSync } from 'node:child_process';
 import { pendingEntries, reviewTargetFor } from './checkpoint.mjs';
 import { loadProjectConfig } from './config.mjs';
 import { recordGateFire } from './gate-fires.mjs';
-import { loadSession, readJson, REPO_ROOT, resolveSessionOrExit } from './lib.mjs';
+import { QUALITY_DISPOSITIONS } from './integrity.mjs';
+import { loadSession, readJson, REPO_ROOT, resolveSessionOrExit, saveSession } from './lib.mjs';
 import { resolveQualityConfig } from './quality-config.mjs';
 import { assessGroup, currentGroupDiffHash, renderGroupQualityOneLiner } from './quality-report.mjs';
 import { collectPrecheck } from './review-precheck.mjs';
@@ -66,6 +67,17 @@ export const VERIFY_ONLY_INTEGRITY = [
 ];
 
 /**
+ * Group quality-gate problems never stop a group close: closing a group is
+ * how they get fixed, and its own quality step judges the group being closed.
+ * `forge phase done` still refuses on them.
+ */
+const GROUP_QUALITY_INTEGRITY = [
+  /^group \S+: \d+ act quality item/,
+  /^group \S+ was reviewed but never closed/,
+  /^group \S+: unreadable quality\.json/,
+];
+
+/**
  * Judge a collected precheck.
  *
  * @param {ReturnType<typeof collectPrecheck>} pre
@@ -77,7 +89,8 @@ function judgePrecheck(pre, phase) {
   const integrity = pre.integrity?.ok === false ? pre.integrity.problems : [];
   const tail = TAIL_PHASES.includes(phase);
   const isVerifyOnly = (/** @type {string} */ p) => VERIFY_ONLY_INTEGRITY.some((re) => re.test(p));
-  const blocking = integrity.filter((p) => tail || !isVerifyOnly(p));
+  const isGroupGate = (/** @type {string} */ p) => GROUP_QUALITY_INTEGRITY.some((re) => re.test(p));
+  const blocking = integrity.filter((p) => !isGroupGate(p) && (tail || !isVerifyOnly(p)));
   const informational = integrity.filter((p) => !blocking.includes(p));
   return { failRows, blocking, informational, stop: failRows.length > 0 || blocking.length > 0 };
 }
@@ -100,6 +113,22 @@ function runSibling(script, args, cwd) {
  */
 function whyFailed(r) {
   return (r.stderr || '').trim() || (r.stdout || '').trim() || String(r.error?.message ?? 'no output');
+}
+
+/**
+ * The reason a checkpoint refused to commit on the default branch, or null.
+ * That refusal is policy, not damage: the group still gets its quality gate,
+ * range, precheck and label, and the commit is left to the user.
+ *
+ * @param {{ stdout?: string }} r
+ */
+function defaultBranchRefusal(r) {
+  try {
+    const reason = JSON.parse(r.stdout ?? '')?.reason;
+    return typeof reason === 'string' && reason.startsWith('default branch') ? reason : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -216,8 +245,7 @@ function qualityStep({ cwd, sessionDir, session, group, tasks, pre, qualityWaive
 
   const active = report.after ?? report;
   const disp = report.disposition?.status ?? null;
-  const validDispositions = new Set(['applied', 'reverted', 'report-only', 'none-needed', 'waived']);
-  if (active?.verdict === 'act' && !validDispositions.has(disp)) {
+  if (active?.verdict === 'act' && !QUALITY_DISPOSITIONS.has(disp)) {
     return {
       ok: false,
       detail: `quality report has unaddressed actionable items (${(active.items ?? []).filter((i) => i.bucket === 'act').length} act) — clean and re-assess, stamp --disposition report-only|reverted, or pass --quality-waived "<reason>"`,
@@ -279,6 +307,9 @@ export function closeGroup(opts) {
     return fail('quality', qCheck.detail);
   }
   block.quality = qCheck.line;
+  // integrity-check reads this to tell a closed group from one reviewed without a close.
+  first.session.qualityGate = { ...(first.session.qualityGate ?? {}), [group]: { at: new Date().toISOString(), line: qCheck.line } };
+  saveSession(first.dir, first.session);
 
   // A retry: the last checkpoint already carries this group's name (an earlier
   // run committed it, then a later step or a reviewer sent it back). Its work is
@@ -300,17 +331,22 @@ export function closeGroup(opts) {
       ['--session', sessionId, '--group', group, ...(opts.tasks ? ['--tasks', opts.tasks] : [])],
       cwd,
     );
-    if (r.status !== 0) return fail('checkpoint', whyFailed(r));
-    try {
-      const out = JSON.parse(r.stdout);
-      if (out.committed === true) {
-        committed = out;
-        block.checkpoint = `committed ${String(out.sha).slice(0, 7)} (${out.files.length} file(s))`;
-      } else {
-        block.checkpoint = `nothing committed — ${out.reason ?? 'no pending changes'}`;
+    const refusal = r.status === 0 ? null : defaultBranchRefusal(r);
+    if (refusal) {
+      block.checkpoint = `skipped (${refusal} — nothing committed; commit the group by hand)`;
+    } else {
+      if (r.status !== 0) return fail('checkpoint', whyFailed(r));
+      try {
+        const out = JSON.parse(r.stdout);
+        if (out.committed === true) {
+          committed = out;
+          block.checkpoint = `committed ${String(out.sha).slice(0, 7)} (${out.files.length} file(s))`;
+        } else {
+          block.checkpoint = `nothing committed — ${out.reason ?? 'no pending changes'}`;
+        }
+      } catch {
+        return fail('checkpoint', `unreadable checkpoint output: ${r.stdout.trim().slice(0, 200)}`);
       }
-    } catch {
-      return fail('checkpoint', `unreadable checkpoint output: ${r.stdout.trim().slice(0, 200)}`);
     }
   }
 

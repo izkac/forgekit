@@ -66,7 +66,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { readStamps } from './review-stamp.mjs';
-import { REJECTION_RE, checkReview } from './review-check.mjs';
+import { REJECTION_RE, checkReview, isRejected } from './review-check.mjs';
 
 /**
  * A review the coordinator wrote about its own work — a weaker signal.
@@ -220,6 +220,9 @@ export function attributionRegion(body) {
  *      durable rows in every project it runs in — it bounds the released
  *      population, never the ledger. Bump instead of noting the day a stamp
  *      starts overriding something else, or a fourth record joins the three.
+ *      5b — superseded round files (`group-review-round1.md`, `-r1.md`, …)
+ *      count toward `rejections`. A note, not a bump: the number names the
+ *      `finalReview` classifier, and `rejections` was never rule-gated.
  *
  * Rule 4 is the first that is not a prose rule at all on its primary path, so a
  * rule-3 `independent` and a rule-4 `independent` are not the same measurement
@@ -240,6 +243,39 @@ export { REJECTION_RE };
 
 /** A rejection counts only when at least one blocking item carries evidence (`review-check.mjs`). */
 const countsAsRejection = (/** @type {string} */ body) => checkReview(body).effectiveVerdict === 'REJECTED';
+
+/**
+ * An earlier round saved beside the live review: `group-review-round1.md`,
+ * `group-review-round-2.md`, `group-review-r1.md`, `final-review-r1.md`.
+ * @param {string} base `task-review`, `group-review` or `final-review`
+ */
+const roundFileRe = (base) => new RegExp(`^${base}-(?:r|round-?)\\d+\\.md$`, 'i');
+
+/** A verdict line that approves: `APPROVED`, `**Verdict: APPROVED**`, `Verdict: READY`. */
+const APPROVAL_LINE_RE = /^[ \t]*[*_]*(?:Verdict[*_]*[ \t]*:[ \t]*[*_]*[ \t]*)?(?:APPROVED|READY)\b/im;
+
+/**
+ * Rejections among a unit's superseded round files. A later round exists, so
+ * the coordinator acted on this one: unlike the live review, a round file needs
+ * no backed item to count, only a verdict that is not an approval (REJECTED in
+ * any form, or none at all).
+ * ponytail: names the unit's own siblings only; a round kept in another folder is missed.
+ * @param {string} dir
+ * @param {string} base
+ * @param {(file: string) => string | null} read
+ */
+function supersededRejections(dir, base, read) {
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((n) => roundFileRe(base).test(n));
+  } catch {
+    return 0; // why: no folder, no earlier rounds
+  }
+  return names.filter((n) => {
+    const body = read(path.join(dir, n)) ?? '';
+    return isRejected(body) || !APPROVAL_LINE_RE.test(body);
+  }).length;
+}
 
 /**
  * The unit a final-review dispatch carries: `forge-review final`.
@@ -562,6 +598,7 @@ export function reviewCensus(sessionDir, options) {
     for (const e of fs.readdirSync(tasksDir, { withFileTypes: true })) {
       if (!e.isDirectory()) continue;
       for (const name of ['task-review.md', 'group-review.md']) {
+        census.rejections += supersededRejections(path.join(tasksDir, e.name), name.replace(/\.md$/, ''), read);
         const body = read(path.join(tasksDir, e.name, name));
         if (body === null) continue;
         census.total += 1;
@@ -581,6 +618,7 @@ export function reviewCensus(sessionDir, options) {
   const host = hostFinalReview(options?.evidence);
   if (host) census.stoppedByOperator = host.stoppedByOperator;
 
+  census.rejections += supersededRejections(path.join(sessionDir, 'reviews'), 'final-review', read);
   for (const name of ['final-review.md', 'final-review-outcome.md']) {
     const body = read(path.join(sessionDir, 'reviews', name));
     if (body === null) continue;

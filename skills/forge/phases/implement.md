@@ -75,7 +75,7 @@ even when the session has full host evidence including that group's own dispatch
 An unrecognised phrasing is scored as an outside reader you never had, and lands
 permanently in `sessions.jsonl` and the fleet totals.
 
-Mid-group units get no review and no review file. When pace skips the reviewer at a group close, write `group-review.md` with `Reviewer: coordinator — APPROVED (pace self-check)`; tier-2 evidence stays mandatory for behavior changes. For `per-group` reviews, cover all tasks in that section in one reviewer pass; save as `group-review.md` next to the group’s tasks (or under `.forge/sessions/<id>/tasks/group-<nn>-<slug>/group-review.md`). Prefer `--tier fast` when `models.bias` is `prefer-fast` and the task is mechanical. Cap fix→re-review loops at `review.maxRounds`.
+Mid-group units get no review and no review file. When pace skips the reviewer at a group close, write `group-review.md` with `Reviewer: coordinator — APPROVED (pace self-check)`; tier-2 evidence stays mandatory for behavior changes. For `per-group` reviews, cover all tasks in that section in one reviewer pass; save as `group-review.md` next to the group’s tasks (or under `.forge/sessions/<id>/tasks/group-<nn>-<slug>/group-review.md`). Prefer `--tier fast` when `models.bias` is `prefer-fast` and the task is mechanical. Cap fix→re-review loops at `review.maxRounds`. Keep each earlier round as `group-review-round<N>.md` beside `group-review.md` (`final-review-round<N>.md` for the final review): the review census counts every one that did not approve as a rejection.
 
 ## Plan source
 
@@ -223,7 +223,7 @@ where Forge's input tokens go.
    forge checkpoint --group <nn>-<slug> --tasks <ids>   # per-group: at the boundary; per-task: after each task
    ```
    Commits the group's work and records the sha on the session. Never pushes,
-   refuses on the default branch, and leaves `.forge/` scratch out of the
+   refuses on the default branch (`forge group close` then skips only the commit: the quality gate, range, precheck and label still run), and leaves `.forge/` scratch out of the
    commit. Default is `off`: nothing is committed and reviewers read the
    working tree, as before.
 

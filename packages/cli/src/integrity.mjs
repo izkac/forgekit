@@ -29,6 +29,7 @@ import { loadProjectConfig } from './config.mjs';
 import { DEFAULT_SPECS_DIR, resolveProjectPlanEngine } from './plan-engine.mjs';
 import { classifyGuarded, findAllowance, loadAllowances, makeGitLsTree } from './guard.mjs';
 import { checkIntegritySeal } from './integrity-seal.mjs';
+import { resolveQualityConfig } from './quality-config.mjs';
 import { NO_TDD_MARKER, NO_TDD_REASON_LABEL } from './record-evidence.mjs';
 
 /** Signals that a change involves jobs/workers and therefore needs a spine. */
@@ -1524,6 +1525,58 @@ export function checkTaskGates({ cwd, sessionDir, session }) {
   return { problems };
 }
 
+/** Quality dispositions that address a group's `act` items. */
+export const QUALITY_DISPOSITIONS = new Set(['applied', 'reverted', 'report-only', 'none-needed', 'waived']);
+
+/**
+ * Every reviewed group went through the group quality gate: no `act` items
+ * left without a disposition, and no group review without a group close.
+ * A task dir (no group review, no quality report) is not a group.
+ *
+ * @param {{ cwd: string, sessionDir: string, session: Record<string, any> }} opts
+ */
+export function checkGroupQuality({ cwd, sessionDir, session }) {
+  /** @type {string[]} */
+  const problems = [];
+  const forgeDir = path.resolve(sessionDir, '..', '..');
+  let enabled;
+  try {
+    enabled = resolveQualityConfig({ cwd, forgeDir, session }).enabled;
+  } catch {
+    // why: an unreadable preferences file must not throw the integrity gate; the project kill switch still decides
+    enabled = loadProjectConfig(cwd)?.quality?.enabled !== false;
+  }
+  if (!enabled) return { problems };
+  const tasksDir = path.join(sessionDir, 'tasks');
+  const groups = fs.statSync(tasksDir, { throwIfNoEntry: false })?.isDirectory()
+    ? fs.readdirSync(tasksDir, { withFileTypes: true }).filter((d) => d.isDirectory())
+    : [];
+  for (const { name: group } of groups) {
+    const qPath = path.join(tasksDir, group, 'quality.json');
+    if (fs.existsSync(qPath)) {
+      let report;
+      try {
+        report = readJson(qPath);
+      } catch (err) {
+        problems.push(`group ${group}: unreadable quality.json (${err instanceof Error ? err.message : err}) — re-run forge quality assess --group ${group}`);
+        continue;
+      }
+      const active = report?.after ?? report;
+      const act = (active?.items ?? []).filter((i) => i.bucket === 'act').length;
+      if (active?.verdict === 'act' && !QUALITY_DISPOSITIONS.has(report?.disposition?.status)) {
+        problems.push(
+          `group ${group}: ${act} act quality item(s) with no disposition — clean and re-assess, record report-only/reverted with a reason, or run forge group close --group ${group} --quality-waived "<reason>"`,
+        );
+      }
+    } else if (fs.existsSync(path.join(tasksDir, group, 'group-review.md')) && !session.qualityGate?.[group]) {
+      problems.push(
+        `group ${group} was reviewed but never closed with forge group close — its quality gate never ran; run forge group close --group ${group} (or --quality-waived "<reason>")`,
+      );
+    }
+  }
+  return { problems };
+}
+
 export function runIntegrityChecks(opts) {
   /** @type {string[]} */
   const problems = [];
@@ -1541,6 +1594,7 @@ export function runIntegrityChecks(opts) {
   problems.push(...checkIntegritySeal({ cwd, sessionDir }).problems);
   problems.push(...checkTddEvidence({ sessionDir, session }).problems);
   problems.push(...checkTaskGates({ cwd, sessionDir, session }).problems);
+  problems.push(...checkGroupQuality({ cwd, sessionDir, session }).problems);
 
   const spineFile = spinePath({ cwd, session, sessionDir });
   const spineExists = fs.existsSync(spineFile);
