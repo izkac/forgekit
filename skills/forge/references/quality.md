@@ -18,6 +18,14 @@ forge quality context --files <a,b> [--text "<task>"]  # implementer brief: rule
 - **`act` (clear, fix before review):** intra-diff duplication, diff-vs-repo duplication (same area per group; whole repo once at verify), new/worsened functions over threshold (cyclomatic `≥ 15`, SLOC `> 60`, body nesting `≥ 4`), dead new private helpers/files, commented-out code, debug prints in non-CLI files, unregistered `TODO`/`FIXME`, new test hygiene flaws (`.skip`/`.only`, sleeps, assertion-free new test files), `hotspot_growth` (growth by Δcyclomatic `≥ 1` or ΔSLOC `≥ 10` of a prod function that already had cyclomatic `≥ 40` or `≥ 200` SLOC; replaces `worsened_function` for it, and a shrink is recorded in `complexity.hotspotsReduced`), `escape_hatch` without a written reason on an added prod line (`eslint-disable*`, `@ts-ignore`, `@ts-expect-error`, `as any`, `#[allow(…)]`, `.unwrap()`, `# type: ignore`, `# noqa`; Rust `#[cfg(test)]` modules skipped), and an empty `catch` with no statement and no comment in a prod file.
 - **`note` (reviewer judgment — never auto-cleaned):** single-use abstractions, scope-creep files outside `brief.md`/`tasks.md`, oversized groups (`> 600` added prod SLOC), new direct dependencies, new public exports, extreme test:prod ratios, escape hatches with a reason (`why:` / `reason:` / `SAFETY:` comment on the same or previous line, or ` -- reason` on an eslint-disable line) and `.expect("…")`, and smoke-level token/key patterns.
 
+### Is an `act` item real?
+
+Each item names a `file:line`, a kind and a before→after metric. Check it against the diff (`git diff <base> -- <file>`) before fixing or waiving:
+
+- **The code at that line is added or changed in this diff:** the item is real. Fix it inside the diff.
+- **The code at that line is unchanged (only moved), yet the metric says it grew:** it is a detector false positive. Do not refactor untouched code. Close with `--quality-waived "false positive: <Q-id> <kind> <file:line>: <evidence, e.g. unchanged in git diff>"`. The reviewer and `forge analyze` read that reason.
+- **Still unsure after that check:** treat it as real and fix it. Do not stall on it.
+
 ## Implementer brief context (`forge quality context`)
 
 `forge quality context --files <a,b> [--text "<task text>"] [--json]` fills the implementer brief's `{QUALITY_CONTEXT}` so code is written to the rules instead of cleaned afterwards:

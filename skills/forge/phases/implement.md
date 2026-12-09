@@ -211,6 +211,8 @@ where Forge's input tokens go.
    ```bash
    forge group close --group <nn>-<slug> --tasks <ids>
    # escape hatch when needed: --quality-waived "<reason>"
+   # (a false positive: --quality-waived "false positive: <Q-id> <kind> <file:line>: <evidence>")
+   # how to tell a real act item from a false positive: references/quality.md "Is an act item real?"
    ```
    It verifies the quality process invariant (fresh `quality.json`, disposition on `act`, newer green group-tier stamp after cleanup), checkpoints (when enabled), computes the group's diff range, checks the
    precheck and takes the review label, then prints one short block:
