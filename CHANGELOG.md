@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.76 — 2026-12-09
 
 - **The group quality gate can no longer be skipped silently.**
   - `forge group close` on the default branch skips only the commit: the quality gate still runs and is recorded on the session, so working on `main` is no reason to bypass the close.
