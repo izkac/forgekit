@@ -9,6 +9,22 @@
   `~/.agents/skills/forge/`. Run `forge init` (rules) and `forge overlay` (OpenSpec skills)
   in a project to pick up the fix.
 
+## 0.3.76 — 2026-12-09
+
+- **The group quality gate can no longer be skipped silently.**
+  - `forge group close` on the default branch skips only the commit: the quality gate still runs and is recorded on the session, so working on `main` is no reason to bypass the close.
+  - `forge integrity-check` / `forge phase done` refuse a group whose `act` items have no disposition, or a reviewed group that never went through `forge group close` (quality `enabled: false` turns both off).
+- **Review rejections are counted from earlier-round files.** `group-review-round1.md`, `group-review-round-2.md`, `group-review-r1.md` and `final-review-r1.md` each count as a rejection unless that round approved; before, a session with three rejected rounds logged 0 rejections.
+
+## 0.3.75 — 2026-12-08
+
+- **Quality by construction.**
+  - Hotspot ratchet: a prod function already at cyclomatic ≥ 40 or ≥ 200 SLOC may not grow (+1 branch or +10 SLOC is an `act` `hotspot_growth` item); shrinking one is recorded in `complexity.hotspotsReduced`. Thresholds `hotspotCyclomatic` / `hotspotSloc` / `hotspotGrowthSloc` are configurable.
+  - Escape hatches on added prod lines (`eslint-disable*`, `@ts-ignore`, `@ts-expect-error`, `as any`, `#[allow(…)]`, `.unwrap()`, `# type: ignore`, `# noqa`) are `act` unless a `why:` / `reason:` / `SAFETY:` comment or ` -- reason` justifies them; an empty `catch` in prod code is now `act`.
+  - `forge quality context --files <a,b> [--text "<task>"]` prints the code rules the gate checks (from the resolved thresholds), hotspots in the planned files and up to 8 tracked reuse candidates; the implementer brief has a `{QUALITY_CONTEXT}` slot for it.
+  - Found / fixed / shipped act counts per group and per session, in the `sessions.jsonl` digest, `forge quality summary` and as a `q 19→fixed 6→shipped 13 (report-only 13)` suffix plus project totals in `forge fleet report`.
+  - Outcome log for analysis: the digest records act outcomes per detector kind, what shipped with its written reason, hotspots reduced and how many briefs carried the quality context; `forge analyze` prints a "Quality gate" section (fix rate, per-detector table, act per 1k prod SLOC with vs without brief context, recent shipped reasons) and `/forge:analyze` reads it for noisy detectors.
+
 ## 0.3.74 — 2026-12-08
 
 - **Quality in `forge fleet`.**

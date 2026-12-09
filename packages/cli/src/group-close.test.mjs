@@ -149,13 +149,19 @@ test('with checkpoints off nothing is committed and the range is the working tre
 });
 
 test('a failing checkpoint stops the sequence and names the step', () => {
-  const { cwd, sessionDir } = makeProject({ branch: 'main' });
+  const { cwd, sessionDir } = makeProject({
+    config: { git: { checkpoint: 'per-group' }, plan: { engine: 'specs', dir: 'specs' } },
+  });
+  // Another change's untracked files: the checkpoint refuses to sweep them in.
+  const foreign = path.join(cwd, 'specs', 'changes', 'other-change', 'proposal.md');
+  fs.mkdirSync(path.dirname(foreign), { recursive: true });
+  fs.writeFileSync(foreign, '# other\n', 'utf8');
 
   const r = groupClose(cwd, ['--group', 'group-01']);
 
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /step "checkpoint" failed/);
-  assert.match(r.stderr, /default branch/);
+  assert.match(r.stderr, /other-change/);
   assert.equal(stampsOf(sessionDir).length, 0, 'the label step never ran');
   assert.equal(field(r.stdout, 'label'), undefined);
 });

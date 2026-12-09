@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # quality-corpus tests replay real commit history
+          fetch-depth: 0 # quality-corpus.test.mjs replays real commit ranges
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}

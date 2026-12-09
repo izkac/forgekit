@@ -1,6 +1,6 @@
 {
   "name": "@izkac/forgekit",
-  "version": "0.3.74",
+  "version": "0.3.76",
   "description": "Forgekit CLIs — forgekit (install), forge (workflow), review (code review), debloat (code/test bloat), test-optimize (test speed)",
   "type": "module",
   "bin": {

@@ -31,6 +31,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { analyzeQuality, formatQualityLines } from './analyze-quality.mjs';
 import { readLedger } from './ledger.mjs';
 
 const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheCreate'];
@@ -417,6 +418,7 @@ export function buildAnalysis(options = {}) {
     byModel,
     byPhase,
     reviewYield,
+    quality: analyzeQuality(digests),
     dispatches: {
       ...dispatches,
       skipRate: dispatches.total > 0 ? dispatches.skipped / dispatches.total : 0,
@@ -589,6 +591,8 @@ export function formatAnalysis(analysis) {
       ),
     );
   }
+
+  out.push(...formatQualityLines(a.quality));
 
   const d = a.dispatches ?? {};
   out.push('');

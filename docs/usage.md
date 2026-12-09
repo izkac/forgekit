@@ -1174,6 +1174,13 @@ dispatch had to be rewritten or refused because `forge resolve-model` was skippe
 A skip rate of zero *with no dispatches recorded at all* means the hook is not
 installed — a different finding entirely, and `forge analyze` says which one it is.
 
+**Quality gate outcomes.** Each finished session's digest logs what the group
+quality gate found, what cleanup fixed and what shipped — per detector kind, with
+the written reason for anything shipped `report-only` or `waived`, plus whether
+the implementer briefs carried `forge quality context`. `forge analyze` prints
+them as a "Quality gate" section: a detector that mostly ships is noise worth
+tuning, one that mostly gets fixed is earning its place.
+
 ## 14. Cheat sheet
 
 ```bash
@@ -1196,7 +1203,8 @@ forge checkpoint --range --last   # {DIFF_RANGE} for the group reviewer
 forge finding add "smoke suite race is never fixed" --kind bug --severity major --change fix-e2e-race
 forge finding list                # open bugs by default; --all-kinds for the rest (also in forge status)
 # Findings rules: fix beats file; kind+severity required; re-check dependents on resolve; corpus before narrowing heuristics
-forge fleet report                # cross-project trend (scores, reviews, carried debt)
+forge fleet report                # cross-project trend (scores, reviews, carried debt, `q <found>→fixed→shipped` act items)
+forge quality context --files src/a.mjs --text "<task>"   # implementer brief: code rules, hotspots, reuse candidates
 forge e2e run --repeat 5 --record-baseline   # is the harness baseline actually zero?
 forge spine init && forge spine check
 forge e2e init && forge e2e run && forge e2e check

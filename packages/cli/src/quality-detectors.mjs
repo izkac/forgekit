@@ -79,6 +79,56 @@ function parseClusterLoc(loc) {
 }
 
 /**
+ * Control-flow nesting of a function body. `analyzeFileComplexity` counts the
+ * function's own opening `{` as depth 1, and braces also nest for data literals
+ * (`json!({ [ { … } ] })`) and plain blocks; each real control level adds a
+ * branch, so cap by branch count.
+ * ponytail: brace-depth heuristic; a parser-backed depth would be exact.
+ * @param {{ max_depth: number, cyclomatic: number }} f
+ */
+function controlDepth(f) {
+  return Math.min(Math.max(0, f.max_depth - 1), Math.max(0, f.cyclomatic - 1));
+}
+
+/**
+ * Hotspot ratchet: an already-oversized prod function may not grow at all
+ * (+1 branch is how 159 became 161); new logic belongs in a helper. Records a
+ * `hotspot_growth` act item or a `hotspotsReduced` entry.
+ * @returns {boolean} true when it emitted `hotspot_growth`, which replaces
+ *   `worsened_function`; otherwise the normal worsened check still runs
+ */
+function recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced) {
+  const isHotspot =
+    rec.bucket === 'prod' && (prev.cyclomatic >= thresholds.hotspotCyclomatic || prev.sloc >= thresholds.hotspotSloc);
+  if (!isHotspot) return false;
+  const diffCyc = fn.cyclomatic - prev.cyclomatic;
+  const diffSloc = fn.sloc - prev.sloc;
+  if (diffCyc >= 1 || diffSloc >= thresholds.hotspotGrowthSloc) {
+    items.push({
+      bucket: 'act',
+      kind: 'hotspot_growth',
+      file: rec.entry.path,
+      line: fn.line,
+      metric: `cyclomatic ${prev.cyclomatic}→${fn.cyclomatic}, SLOC ${prev.sloc}→${fn.sloc}`,
+      detail: `Hotspot \`${fn.name}\` grew — move the new logic into a helper`,
+    });
+    return true;
+  }
+  if (diffCyc < 0 || diffSloc < 0) {
+    hotspotsReduced.push({
+      file: rec.entry.path,
+      name: fn.name,
+      line: fn.line,
+      beforeCyclomatic: prev.cyclomatic,
+      afterCyclomatic: fn.cyclomatic,
+      beforeSloc: prev.sloc,
+      afterSloc: fn.sloc,
+    });
+  }
+  return false;
+}
+
+/**
  * Compute base-vs-head per-function complexity and import fan-out deltas.
  * @param {Array<{ entry: { path: string }, bucket: string, ext: string, baseContent: string | null, headContent: string | null }>} records
  * @param {Record<string, number>} thresholds
@@ -95,6 +145,8 @@ export function detectComplexityDelta(records, thresholds) {
   const worsenedFunctions = [];
   /** @type {Array<{ file: string, beforeImports: number, afterImports: number }>} */
   const fanoutAlerts = [];
+  /** @type {Array<{ file: string, name: string, line: number, beforeCyclomatic: number, afterCyclomatic: number, beforeSloc: number, afterSloc: number }>} */
+  const hotspotsReduced = [];
   /** @type {Array<{ bucket: 'act' | 'note', kind: string, file: string, line: number, metric: string, detail: string }>} */
   const items = [];
 
@@ -111,12 +163,6 @@ export function detectComplexityDelta(records, thresholds) {
 
     for (const fn of headCx.functions) {
       const prev = baseByName.get(fn.name);
-      // `analyzeFileComplexity` counts the function's own opening `{` as depth 1;
-      // bodyDepth measures true control-flow nesting inside the function body.
-      // Braces also nest for data literals (`json!({ [ { … } ] })`) and plain
-      // blocks; each real control level adds a branch, so cap by branch count.
-      // ponytail: brace-depth heuristic; a parser-backed depth would be exact.
-      const controlDepth = (f) => Math.min(Math.max(0, f.max_depth - 1), Math.max(0, f.cyclomatic - 1));
       const bodyDepth = controlDepth(fn);
       const prevBodyDepth = prev ? controlDepth(prev) : 0;
       if (!prev) {
@@ -157,6 +203,8 @@ export function detectComplexityDelta(records, thresholds) {
             maxFunction = { file: rec.entry.path, name: fn.name, line: fn.line, cyclomatic: fn.cyclomatic };
           }
         }
+        // hotspot_growth replaces worsened_function for that function.
+        if (recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced)) continue;
         const wasOver =
           prev.cyclomatic >= thresholds.maxCyclomaticActionable ||
           prev.sloc > thresholds.longFunctionSloc ||
@@ -214,6 +262,7 @@ export function detectComplexityDelta(records, thresholds) {
       maxFunction,
       newOverThreshold,
       worsenedFunctions,
+      hotspotsReduced,
       fanoutAlerts,
     },
     items,
@@ -480,6 +529,93 @@ function matchesKnownDeferral(lineText, knownDeferrals) {
   });
 }
 
+const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
+const RS_EXTS = new Set(['.rs']);
+const PY_EXTS = new Set(['.py', '.pyi']);
+/**
+ * Suppressions and shortcuts that silence a check instead of satisfying it.
+ * `on: 'raw'` patterns live in comments, so the comment marker must start the
+ * line or follow whitespace (a quoted `'// eslint-disable'` is not one);
+ * `'code'` patterns are matched with strings and comments stripped. `note`
+ * marks idioms that state their reason.
+ */
+const ESCAPE_HATCHES = [
+  { exts: JS_EXTS, on: 'raw', re: /(?:^|\s)(?:\/\/|\/\*)\s*eslint-disable/, label: 'eslint-disable' },
+  { exts: JS_EXTS, on: 'raw', re: /(?:^|\s)(?:\/\/|\/\*)\s*@ts-(?:ignore|expect-error)\b/, label: '@ts-ignore / @ts-expect-error' },
+  { exts: JS_EXTS, on: 'code', re: /\bas\s+any\b/, label: 'as any' },
+  { exts: RS_EXTS, on: 'code', re: /#!?\[allow\(/, label: '#[allow(...)]' },
+  { exts: RS_EXTS, on: 'code', re: /\.unwrap\(\)/, label: '.unwrap()' },
+  { exts: RS_EXTS, on: 'code', re: /\.expect\(/, label: '.expect("…")', note: true },
+  { exts: PY_EXTS, on: 'raw', re: /(?:^|\s)#\s*type:\s*ignore\b/, label: '# type: ignore' },
+  { exts: PY_EXTS, on: 'raw', re: /(?:^|\s)#\s*noqa\b/, label: '# noqa' },
+];
+/**
+ * A `why:` / `reason:` / `SAFETY:` justification inside a comment: `#` in
+ * Python, `//` or `/*` elsewhere (a TS `#reason: string` field is code), with
+ * the marker starting the line or following whitespace.
+ */
+const JUSTIFIED_PY_RE = /(?:^|\s)#.*\b(?:why|reason|SAFETY)\s*:/i;
+const JUSTIFIED_C_RE = /(?:^|\s)(?:\/\/|\/\*).*\b(?:why|reason|SAFETY)\s*:/i;
+/** A catch whose block opens at line end (`catch (e) {` with no comment after it). */
+const CATCH_OPEN_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*$/;
+const ESLINT_REASON_RE = /eslint-disable.*\s--\s+\S/;
+const RUST_TEST_MODULE_RE = /^\s*#\[cfg\(test\)\]/;
+
+/**
+ * Escape hatch on one added prod line, or null. Justified on the line or the
+ * line above (`why:` / `reason:` / `SAFETY:`, or `-- reason` on an
+ * eslint-disable) demotes it to a note.
+ * @param {string} raw
+ * @param {string} code line with strings and comments stripped
+ * @param {string} prevRaw
+ * @param {string} ext
+ * @returns {{ bucket: 'act' | 'note', label: string } | null}
+ */
+function escapeHatchOnLine(raw, code, prevRaw, ext) {
+  const hit = ESCAPE_HATCHES.find((h) => h.exts.has(ext) && h.re.test(h.on === 'raw' ? raw : code));
+  if (!hit) return null;
+  const justifiedRe = PY_EXTS.has(ext) ? JUSTIFIED_PY_RE : JUSTIFIED_C_RE;
+  const justified = justifiedRe.test(raw) || justifiedRe.test(prevRaw) || ESLINT_REASON_RE.test(raw);
+  return { bucket: hit.note || justified ? 'note' : 'act', label: hit.label };
+}
+
+/**
+ * First line index of a Rust inline `#[cfg(test)]` module (test code from
+ * there on), or Infinity. ponytail: assumes the test module closes the file,
+ * the usual layout; a mid-file test module would hide prod lines after it.
+ * @param {string[]} lines
+ * @param {string} ext
+ */
+function rustTestStart(lines, ext) {
+  if (!RS_EXTS.has(ext)) return Infinity;
+  const idx = lines.findIndex((l) => RUST_TEST_MODULE_RE.test(l));
+  return idx === -1 ? Infinity : idx;
+}
+
+/**
+ * Swallowed errors and escape hatches on one added prod line.
+ * @param {{ entry: { path: string }, ext: string }} rec
+ * @param {string[]} lines
+ * @param {number} idx 0-based line index
+ * @param {string} cleaned the line with strings and comments stripped
+ * @param {number} testStart index where a Rust inline test module begins
+ */
+function shortcutItems(rec, lines, idx, cleaned, testStart) {
+  const out = [];
+  const raw = lines[idx];
+  // ponytail: per-line view; a `catch (e) {` sample inside a multi-line template still matches.
+  const emptyNextLine = CATCH_OPEN_RE.test(raw) && CATCH_OPEN_RE.test(cleaned) && lines[idx + 1]?.trim() === '}';
+  if (EMPTY_CATCH_RE.test(cleaned) || emptyNextLine) {
+    out.push(makeItem('act', 'empty_catch', rec.entry.path, idx + 1, 'empty catch', 'Swallowed error in empty catch block'));
+  }
+  const hatch = idx < testStart ? escapeHatchOnLine(raw, cleaned, lines[idx - 1] ?? '', rec.ext) : null;
+  if (hatch) {
+    const why = hatch.bucket === 'act' ? ' without a written reason' : '';
+    out.push(makeItem(hatch.bucket, 'escape_hatch', rec.entry.path, idx + 1, hatch.label, `Added ${hatch.label}${why}: ${raw.trim().slice(0, 80)}`));
+  }
+  return out;
+}
+
 /**
  * Scan added lines for commented-out code, debug output, unregistered TODOs,
  * test hygiene defects, empty catches, and smoke-level secrets.
@@ -498,6 +634,7 @@ export function detectAddedLineSmells(records, opts = {}) {
     const lines = rec.headContent.split(/\r?\n/);
     const ranges = rec.diff.addedRanges;
     const isCli = CLI_PATH_RE.test(rec.entry.path);
+    const testStart = rustTestStart(lines, rec.ext);
 
     for (let idx = 0; idx < lines.length; idx += 1) {
       const lineNo = idx + 1;
@@ -515,9 +652,7 @@ export function detectAddedLineSmells(records, opts = {}) {
         if (STALE_MARKER_LINE_RE.test(raw) && !matchesKnownDeferral(raw, knownDeferrals)) {
           items.push(makeItem('act', 'unregistered_todo', rec.entry.path, lineNo, 'unregistered TODO/FIXME', `Added marker with no matching deferral/finding: ${raw.trim().slice(0, 80)}`));
         }
-        if (EMPTY_CATCH_RE.test(cleaned)) {
-          items.push(makeItem('note', 'empty_catch', rec.entry.path, lineNo, 'empty catch', 'Swallowed error in empty catch block'));
-        }
+        items.push(...shortcutItems(rec, lines, idx, cleaned, testStart));
       }
 
       if (rec.bucket === 'tests') {

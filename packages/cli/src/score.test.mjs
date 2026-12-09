@@ -258,6 +258,9 @@ function makeReviewFixture(root, sessionOverrides = {}) {
     slug: 'add-billing',
     tasksTotal: 20,
     tasksComplete: 20,
+    // The 01-model group went through `forge group close`, so a group review
+    // written there is not an integrity problem (`checkGroupQuality`).
+    qualityGate: { '01-model': { at: '2026-01-01T00:00:00Z', line: 'clean' } },
     ...sessionOverrides,
   });
   fs.writeFileSync(

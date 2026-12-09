@@ -75,7 +75,7 @@ even when the session has full host evidence including that group's own dispatch
 An unrecognised phrasing is scored as an outside reader you never had, and lands
 permanently in `sessions.jsonl` and the fleet totals.
 
-Mid-group units get no review and no review file. When pace skips the reviewer at a group close, write `group-review.md` with `Reviewer: coordinator — APPROVED (pace self-check)`; tier-2 evidence stays mandatory for behavior changes. For `per-group` reviews, cover all tasks in that section in one reviewer pass; save as `group-review.md` next to the group’s tasks (or under `.forge/sessions/<id>/tasks/group-<nn>-<slug>/group-review.md`). Prefer `--tier fast` when `models.bias` is `prefer-fast` and the task is mechanical. Cap fix→re-review loops at `review.maxRounds`.
+Mid-group units get no review and no review file. When pace skips the reviewer at a group close, write `group-review.md` with `Reviewer: coordinator — APPROVED (pace self-check)`; tier-2 evidence stays mandatory for behavior changes. For `per-group` reviews, cover all tasks in that section in one reviewer pass; save as `group-review.md` next to the group’s tasks (or under `.forge/sessions/<id>/tasks/group-<nn>-<slug>/group-review.md`). Prefer `--tier fast` when `models.bias` is `prefer-fast` and the task is mechanical. Cap fix→re-review loops at `review.maxRounds`. Keep each earlier round as `group-review-round<N>.md` beside `group-review.md` (`final-review-round<N>.md` for the final review): the review census counts every one that did not approve as a rejection.
 
 ## Plan source
 
@@ -130,7 +130,7 @@ the subagent ramp-up once per task, and that ramp-up — not review verdicts —
 where Forge's input tokens go.
 
 1. Extract full task text + file paths + relevant **capability** spec sections (not only the task checkbox line) for every task in the unit.
-2. Write the unit's brief using [../subagents/implementer-prompt.md](../subagents/implementer-prompt.md) — `.forge/sessions/<id>/tasks/<nn>-<slug>/brief.md` for a single-task unit, `.forge/sessions/<id>/tasks/group-<nn>-<slug>/brief.md` for a multi-task one. Fill `{SESSION_ID}` with the current session id, `{TASK_LIST}` with one block per task (full text, in order, each naming its own task id), and `{TASK_IDS}` with those ids; never leave a target for the implementer to infer from `.forge/active.json`. Fill `{KNOWN_FALSE}` from `forge refute list --task <task-id> --md` (or `none recorded`) — a re-dispatch that omits the refutations from the last round is how the same wrong assumption gets implemented twice.
+2. Write the unit's brief using [../subagents/implementer-prompt.md](../subagents/implementer-prompt.md) — `.forge/sessions/<id>/tasks/<nn>-<slug>/brief.md` for a single-task unit, `.forge/sessions/<id>/tasks/group-<nn>-<slug>/brief.md` for a multi-task one. Fill `{SESSION_ID}` with the current session id, `{TASK_LIST}` with one block per task (full text, in order, each naming its own task id), and `{TASK_IDS}` with those ids; never leave a target for the implementer to infer from `.forge/active.json`. Fill `{KNOWN_FALSE}` from `forge refute list --task <task-id> --md` (or `none recorded`) — a re-dispatch that omits the refutations from the last round is how the same wrong assumption gets implemented twice. Fill `{QUALITY_CONTEXT}` from `forge quality context --files <the unit's files, comma-separated> --text "<the task text>"` (or `quality: off` when quality is disabled): it prints the code rules from the same thresholds the gate checks, hotspots in those files, and existing code to reuse.
 3. Dispatch **implementer** subagent — brief includes [../references/tdd-core.md](../references/tdd-core.md). **Model:** follow [../references/model-selection.md](../references/model-selection.md) — resolve via `forge resolve-model --tier <fast|standard|capable>` (billing defaults to **`included`**). Use `fast` when the whole unit is mechanical (1–2 files, complete spec); `standard` for multi-file integration; escalate one capability tier (still `included`) when re-dispatching after `BLOCKED`. Judge the tier from the unit, not from its easiest task. If `omitModel` is true, **omit** the Task `model` parameter entirely (never pass a host-list slug); otherwise pass `model` exactly.
 4. **Reviewer** (unless pace skips it):
    - **Mid-group unit (any pace but `always`, high-risk included):** no reviewer, no review file — continue to the next unit.
@@ -223,7 +223,7 @@ where Forge's input tokens go.
    forge checkpoint --group <nn>-<slug> --tasks <ids>   # per-group: at the boundary; per-task: after each task
    ```
    Commits the group's work and records the sha on the session. Never pushes,
-   refuses on the default branch, and leaves `.forge/` scratch out of the
+   refuses on the default branch (`forge group close` then skips only the commit: the quality gate, range, precheck and label still run), and leaves `.forge/` scratch out of the
    commit. Default is `off`: nothing is committed and reviewers read the
    working tree, as before.
 

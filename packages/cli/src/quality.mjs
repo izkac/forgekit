@@ -42,6 +42,9 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   maxNestingDepth: 4,
   duplicateWindow: DUPLICATE_WINDOW_LINES,
   oversizedGroupProdSloc: 600,
+  hotspotCyclomatic: 40,
+  hotspotSloc: 200,
+  hotspotGrowthSloc: 10,
 });
 
 const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.rst', '.adoc', '.txt']);

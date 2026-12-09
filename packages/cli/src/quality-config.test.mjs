@@ -138,3 +138,22 @@ test('precedence: session override beats local prefs beats project config beats 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('hotspot thresholds default and are configurable', async () => {
+  const { resolveQualityConfig } = await import('./quality-config.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-qcfg-hotspot-'));
+  fs.mkdirSync(path.join(dir, '.forge'), { recursive: true });
+  const write = (quality) => fs.writeFileSync(path.join(dir, '.forge', 'config.json'), JSON.stringify({ quality }));
+  write({});
+  let cfg = resolveQualityConfig({ cwd: dir, warn: () => {} });
+  assert.equal(cfg.thresholds.hotspotCyclomatic, 40);
+  assert.equal(cfg.thresholds.hotspotSloc, 200);
+  assert.equal(cfg.thresholds.hotspotGrowthSloc, 10);
+  write({ hotspotCyclomatic: 30, hotspotSloc: 150, hotspotGrowthSloc: 5 });
+  cfg = resolveQualityConfig({ cwd: dir, warn: () => {} });
+  assert.deepEqual(
+    [cfg.thresholds.hotspotCyclomatic, cfg.thresholds.hotspotSloc, cfg.thresholds.hotspotGrowthSloc],
+    [30, 150, 5],
+  );
+  fs.rmSync(dir, { recursive: true, force: true });
+});

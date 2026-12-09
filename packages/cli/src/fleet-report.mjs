@@ -35,6 +35,41 @@ function capText(c) {
 }
 
 /**
+ * Act items found / fixed / shipped from a ledger quality digest; null for a
+ * digest written before the counts existed.
+ * @param {Record<string, any> | null | undefined} q
+ */
+function qualityCounts(q) {
+  if (typeof q?.actFound !== 'number') return null;
+  return { actFound: q.actFound, actFixed: q.actFixed ?? 0, actShipped: q.actShipped ?? 0, shippedBy: q.shippedBy ?? {} };
+}
+
+/**
+ * Project totals of the sessions that carry counts; null when none do.
+ * @param {Array<{ quality: ReturnType<typeof qualityCounts> }>} sessions
+ */
+function projectQualityTotals(sessions) {
+  const counted = sessions.map((s) => s.quality).filter(Boolean);
+  if (counted.length === 0) return null;
+  const total = { actFound: 0, actFixed: 0, actShipped: 0 };
+  for (const q of counted) for (const k of Object.keys(total)) total[k] += q[k];
+  return total;
+}
+
+/**
+ * `q 19→fixed 6→shipped 13 (report-only 13)`; null without counts.
+ * @param {{ actFound: number, actFixed: number, actShipped: number, shippedBy?: Record<string, number> } | null} q
+ */
+function qualitySuffix(q) {
+  if (!q) return null;
+  const by = Object.entries(q.shippedBy ?? {})
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => `${k} ${n}`)
+    .join(', ');
+  return `q ${q.actFound}→fixed ${q.actFixed}→shipped ${q.actShipped}${by ? ` (${by})` : ''}`;
+}
+
+/**
  * @param {Array<{ project: string, projectName: string }>} entries fleet registry rows (deduped by project)
  */
 export function buildFleetReport(entries) {
@@ -106,6 +141,7 @@ export function buildFleetReport(entries) {
         checkpoints: digest?.checkpoints ?? null,
         health: digest?.health ?? null,
         durationHours: digest?.durationHours ?? null,
+        quality: qualityCounts(digest?.quality),
       };
     });
 
@@ -182,6 +218,7 @@ export function buildFleetReport(entries) {
       sessions,
       scored: projectScored,
       meanScore: projectScored ? Math.round(projectSum / projectScored) : null,
+      quality: projectQualityTotals(sessions),
     });
   }
 
@@ -230,13 +267,15 @@ export function formatFleetReport(report) {
   lines.push('');
 
   for (const p of report.projects) {
-    lines.push(`${p.projectName} — ${p.sessions.length} session(s), mean ${p.meanScore ?? '—'}`);
+    const projectQ = qualitySuffix(p.quality);
+    lines.push(`${p.projectName} — ${p.sessions.length} session(s), mean ${p.meanScore ?? '—'}${projectQ ? ` · ${projectQ}` : ''}`);
     for (const s of p.sessions.slice(-8)) {
       const marks = [
         s.grade ? `${s.score}/${s.grade}` : '—',
         s.reviews ? `rev ${s.reviews.independent}i/${s.reviews.selfChecks}s` : null,
         s.reviews?.rejections ? `rej ${s.reviews.rejections}` : null,
         s.capped ? 'CAPPED' : null,
+        qualitySuffix(s.quality),
       ].filter(Boolean);
       lines.push(`  ${String(s.slug ?? s.sessionId).padEnd(34)} ${marks.join(' · ')}`);
     }
