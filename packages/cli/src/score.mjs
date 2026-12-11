@@ -36,6 +36,7 @@ import {
   appendDeferralLedger,
   appendKnownFalseLedger,
   appendSessionDigest,
+  commonRepoForgeDir,
   readLedger,
   withLedgerLock,
   writeLedger,
@@ -1021,7 +1022,7 @@ export function formatScorecardMarkdown(card) {
  */
 export function appendScorecardLedger(sessionDir, card, session = {}) {
   try {
-    const file = path.join(path.resolve(sessionDir, '..', '..'), 'scorecards.jsonl');
+    const forgeDir = path.resolve(sessionDir, '..', '..');
     const line = {
       scoredAt: card.scoredAt,
       sessionId: card.sessionId,
@@ -1037,10 +1038,16 @@ export function appendScorecardLedger(sessionDir, card, session = {}) {
         .filter((c) => c.points < c.max)
         .map((c) => ({ id: c.id, points: c.points, max: c.max, notes: c.notes })),
     };
-    withLedgerLock(file, () => {
-      const kept = readLedger(file).filter((e) => e.sessionId !== card.sessionId);
-      writeLedger(file, [...kept, line]);
-    });
+    const writeTo = (targetForgeDir) => {
+      const file = path.join(targetForgeDir, 'scorecards.jsonl');
+      withLedgerLock(file, () => {
+        const kept = readLedger(file).filter((e) => e.sessionId !== card.sessionId);
+        writeLedger(file, [...kept, line]);
+      });
+    };
+    writeTo(forgeDir);
+    const commonForgeDir = commonRepoForgeDir(forgeDir);
+    if (commonForgeDir) writeTo(commonForgeDir);
   } catch {
     /* ledger is advisory — never block a scorecard write */
   }

@@ -140,12 +140,16 @@ function reviewFacts(sessionDir) {
  */
 function changedFiles(cwd, baseCommit) {
   if (typeof baseCommit !== 'string' || !baseCommit) return null;
-  const diff = spawnSync('git', ['diff', '--name-status', baseCommit], { cwd, encoding: 'utf8' });
+  const diff = spawnSync('git', ['diff', '--name-status', baseCommit], {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
   if (diff.status !== 0) return null;
   const untracked = spawnSync(
     'git',
     ['ls-files', '--others', '--exclude-standard', '--', '.', ':(exclude).forge'],
-    { cwd, encoding: 'utf8' },
+    { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   );
   return {
     tracked: diff.stdout.split('\n').filter(Boolean).map((l) => l.replace(/\t/g, ' ')),

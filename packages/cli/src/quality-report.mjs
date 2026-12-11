@@ -49,15 +49,38 @@ export function resolveGroupBaseCommit(session, group = null) {
 }
 
 /**
- * Collect file hashes already assessed by earlier groups when `git.checkpoint` is `off`.
+ * Resolve the git working tree that `forge quality` should scan:
+ * explicit `--cwd` / `--worktree-path` flag first, then `session.worktreePath`
+ * (when present on disk), falling back to `cwd`.
+ * @param {string} cwd
+ * @param {Record<string, any> | null | undefined} session
+ * @param {string | null} [explicitCwd]
+ * @returns {string}
+ */
+export function resolveQualityCwd(cwd, session = null, explicitCwd = null) {
+  if (typeof explicitCwd === 'string' && explicitCwd.trim()) {
+    return path.resolve(explicitCwd.trim());
+  }
+  if (typeof session?.worktreePath === 'string' && session.worktreePath.trim() && fs.existsSync(session.worktreePath)) {
+    return path.resolve(session.worktreePath);
+  }
+  return cwd;
+}
+
+/**
+ * Collect file hashes already assessed by earlier groups when `git.checkpoint`
+ * is `off` or when no checkpoints have been recorded on the session yet
+ * (e.g. default branch or hand-committed groups without checkpoint boundaries).
  * @param {string} cwd
  * @param {string} sessionDir
  * @param {string | null} currentGroup
+ * @param {Record<string, any> | null} [session]
  * @returns {Record<string, string> | null}
  */
-export function collectPreviousGroupFileHashes(cwd, sessionDir, currentGroup) {
+export function collectPreviousGroupFileHashes(cwd, sessionDir, currentGroup, session = null) {
   const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
-  if (checkpointMode !== 'off') return null;
+  const hasCheckpoints = Array.isArray(session?.checkpoints) && session.checkpoints.length > 0;
+  if (checkpointMode !== 'off' && hasCheckpoints) return null;
   const merged = mergeOtherGroupFileHashes(sessionDir, currentGroup);
   return Object.keys(merged).length > 0 ? merged : null;
 }
@@ -293,6 +316,54 @@ export function renderGroupQualityMarkdown(report) {
 }
 
 /**
+ * Implementer self-check over the working tree (including nested repos and any
+ * session `worktreePath` / explicit `--cwd`), without mutating session state.
+ *
+ * @param {{
+ *   cwd: string,
+ *   sessionDir?: string | null,
+ *   session?: Record<string, any> | null,
+ *   worktreeCwd?: string | null,
+ *   thresholds?: Record<string, number>,
+ *   exclude?: string[],
+ * }} opts
+ */
+export function assessWorktree(opts) {
+  const { cwd, sessionDir = null, session = null } = opts;
+  const scanCwd = resolveQualityCwd(cwd, session, opts.worktreeCwd ?? null);
+  const baseCommit = (session ? resolveGroupBaseCommit(session) : null) ?? 'HEAD';
+  const ctx = session && sessionDir ? gatherSessionContext({ cwd, sessionDir, session }) : null;
+  const previousFileHashes =
+    session && sessionDir ? collectPreviousGroupFileHashes(cwd, sessionDir, null, session) : null;
+  const report = assessRange({
+    cwd: scanCwd,
+    baseCommit,
+    includeWorktree: true,
+    previousFileHashes,
+    thresholds: opts.thresholds,
+    exclude: opts.exclude,
+    knownDeferrals: ctx?.knownDeferrals,
+    plannedFiles: ctx?.plannedFiles,
+    spineOwners: ctx?.spineOwners,
+  });
+  if (report.available && session) {
+    const earlier = sessionDir ? mergeOtherGroupFileHashes(sessionDir, null) : {};
+    for (const repo of nestedRepos(scanCwd, session)) {
+      const sub = assessRange({
+        cwd: repo.cwd,
+        baseCommit: repo.base,
+        includeWorktree: true,
+        previousFileHashes: scopedFileHashes(earlier, repo.rel),
+        thresholds: opts.thresholds,
+        exclude: opts.exclude,
+      });
+      if (sub.available) foldNestedReport(report, sub, repo.rel);
+    }
+  }
+  return report;
+}
+
+/**
  * Run and persist a group-level quality assessment (recording `before → after` delta on re-assess).
  *
  * @param {{
@@ -309,7 +380,11 @@ export function renderGroupQualityMarkdown(report) {
  */
 export function assessGroup(opts) {
   const { cwd, sessionDir, session, group } = opts;
-  const baseCommit = resolveGroupBaseCommit(session, group);
+  const scanCwd = resolveQualityCwd(cwd, session, opts.worktreeCwd ?? null);
+  const explicitRange = opts.range ?? null;
+  const baseCommit = explicitRange?.baseCommit ?? resolveGroupBaseCommit(session, group);
+  const headCommit = explicitRange?.headCommit ?? null;
+  const includeWorktree = !explicitRange;
   const groupDir = path.join(sessionDir, 'tasks', group);
   const jsonPath = path.join(groupDir, 'quality.json');
   const mdPath = path.join(groupDir, 'quality.md');
@@ -328,11 +403,12 @@ export function assessGroup(opts) {
   }
 
   const ctx = gatherSessionContext({ cwd, sessionDir, session, group });
-  const previousFileHashes = collectPreviousGroupFileHashes(cwd, sessionDir, group);
+  const previousFileHashes = explicitRange ? null : collectPreviousGroupFileHashes(cwd, sessionDir, group, session);
   const measured = assessRange({
-    cwd,
+    cwd: scanCwd,
     baseCommit,
-    includeWorktree: true,
+    headCommit,
+    includeWorktree,
     previousFileHashes,
     thresholds: opts.thresholds,
     exclude: opts.exclude,
@@ -343,9 +419,9 @@ export function assessGroup(opts) {
   // Nested repos aren't checkpointed: diff from the session's nested base and
   // skip files an earlier group already measured unchanged.
   // ponytail: a file touched again re-counts its earlier-group lines (same as checkpoint: off).
-  if (measured.available) {
+  if (measured.available && includeWorktree) {
     const earlier = mergeOtherGroupFileHashes(sessionDir, group);
-    for (const repo of nestedRepos(cwd, session)) {
+    for (const repo of nestedRepos(scanCwd, session)) {
       const sub = assessRange({
         cwd: repo.cwd,
         baseCommit: repo.base,
@@ -438,6 +514,8 @@ export function assessGroup(opts) {
       ...measured,
       group,
       tasks: opts.tasks ?? null,
+      ...(explicitRange ? { rangeBase: explicitRange.baseCommit, rangeHead: explicitRange.headCommit } : {}),
+      ...(scanCwd !== cwd ? { scanCwd } : {}),
       assessedAt: now,
       currentVerdict: measured.verdict,
       disposition: opts.disposition ?? existing?.disposition ?? defaultDisposition,
@@ -562,19 +640,30 @@ function groupSummaryRow(group, report) {
   };
 }
 
+const QUALITY_CONTEXT_BRIEF_RE =
+  /###\s+Code rules \(checked at group close\)|^#{2,3}\s+Quality context\b|###\s+Hotspots in planned files/im;
+
 /**
- * How many unit briefs exist and how many carry the `forge quality context` block.
+ * How many unit briefs exist and how many carry quality context (either pasted
+ * verbatim from `forge quality context`, summarized under `## Quality context`,
+ * or inherited from a `common-brief.md` they reference).
  * @param {string} sessionDir
  */
 function briefContextCounts(sessionDir) {
   const counts = { briefs: 0, withQualityContext: 0 };
   const tasksDir = path.join(sessionDir, 'tasks');
   if (!fs.existsSync(tasksDir)) return counts;
+  const commonBriefPath = path.join(tasksDir, 'common-brief.md');
+  const commonHasContext =
+    fs.existsSync(commonBriefPath) && QUALITY_CONTEXT_BRIEF_RE.test(fs.readFileSync(commonBriefPath, 'utf8'));
   for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
     const brief = path.join(tasksDir, entry.name, 'brief.md');
     if (!entry.isDirectory() || !fs.existsSync(brief)) continue;
     counts.briefs += 1;
-    if (fs.readFileSync(brief, 'utf8').includes('### Code rules (checked at group close)')) counts.withQualityContext += 1;
+    const body = fs.readFileSync(brief, 'utf8');
+    if (QUALITY_CONTEXT_BRIEF_RE.test(body) || (commonHasContext && body.includes('common-brief.md'))) {
+      counts.withQualityContext += 1;
+    }
   }
   return counts;
 }
@@ -718,11 +807,12 @@ export function summarizeSessionQuality(opts) {
     return { available: false, reason: 'no base commit recorded on session' };
   }
 
+  const scanCwd = resolveQualityCwd(cwd, session, opts.worktreeCwd ?? null);
   const ctx = gatherSessionContext({ cwd, sessionDir, session });
   // headCommit pins a finished session's range (backfill); otherwise measure up to the worktree.
   const headCommit = opts.headCommit ?? null;
   const main = assessRange({
-    cwd,
+    cwd: scanCwd,
     baseCommit: session.baseCommit,
     headCommit,
     includeWorktree: !headCommit,
@@ -740,7 +830,7 @@ export function summarizeSessionQuality(opts) {
 
   // ponytail: a pinned (backfill) range skips nested repos; use session.nestedCommitRanges if that gap matters.
   if (!headCommit) {
-    for (const repo of nestedRepos(cwd, session)) {
+    for (const repo of nestedRepos(scanCwd, session)) {
       const sub = assessRange({
         cwd: repo.cwd,
         baseCommit: repo.base,
@@ -817,15 +907,25 @@ export function compactQualityDigest(summary) {
  * Compute current diffHash for a group to verify freshness in `group-close.mjs`.
  * @param {{ cwd: string, sessionDir: string, session: Record<string, any>, group: string, exclude?: string[] }} opts
  */
-export function currentGroupDiffHash({ cwd, sessionDir, session, group, exclude = [] }) {
+export function currentGroupDiffHash({ cwd, sessionDir, session, group, exclude = [], report = null }) {
+  const scanCwd = resolveQualityCwd(cwd, session, report?.scanCwd ?? null);
+  if (report?.rangeBase && report?.rangeHead) {
+    return computeDiffHash({
+      cwd: scanCwd,
+      baseCommit: report.rangeBase,
+      headCommit: report.rangeHead,
+      includeWorktree: false,
+      exclude,
+    });
+  }
   const baseCommit = resolveGroupBaseCommit(session, group);
   if (!baseCommit) return null;
-  const previousFileHashes = collectPreviousGroupFileHashes(cwd, sessionDir, group);
-  let hash = computeDiffHash({ cwd, baseCommit, includeWorktree: true, previousFileHashes, exclude });
+  const previousFileHashes = collectPreviousGroupFileHashes(cwd, sessionDir, group, session);
+  let hash = computeDiffHash({ cwd: scanCwd, baseCommit, includeWorktree: true, previousFileHashes, exclude });
   if (!hash) return hash;
   // Same nested fold as assessGroup, or every nested-repo session reads as stale.
   const earlier = mergeOtherGroupFileHashes(sessionDir, group);
-  for (const repo of nestedRepos(cwd, session)) {
+  for (const repo of nestedRepos(scanCwd, session)) {
     const sub = computeDiffHash({
       cwd: repo.cwd,
       baseCommit: repo.base,

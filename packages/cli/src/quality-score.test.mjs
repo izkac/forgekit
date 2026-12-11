@@ -227,3 +227,21 @@ test('the digest logs act outcomes per detector kind, shipped reasons and brief 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('briefContext counts ## Quality context summaries and referenced common-brief.md', () => {
+  const { dir, sessionDir, session } = makeScoredRepo({ withBaseCommit: true });
+  try {
+    fs.writeFileSync(path.join(sessionDir, 'tasks', 'common-brief.md'), '# Common\n\n### Code rules (checked at group close)\n- rule\n', 'utf8');
+    fs.mkdirSync(path.join(sessionDir, 'tasks', '01-summary'), { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'tasks', '01-summary', 'brief.md'), '# Unit 1\n\n## Quality context\n- cyc < 15\n', 'utf8');
+    fs.mkdirSync(path.join(sessionDir, 'tasks', '02-common'), { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'tasks', '02-common', 'brief.md'), '# Unit 2\n\nRead common-brief.md first.\n', 'utf8');
+    fs.mkdirSync(path.join(sessionDir, 'tasks', '03-none'), { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'tasks', '03-none', 'brief.md'), '# Unit 3\n\nPlain brief.\n', 'utf8');
+
+    const summary = summarizeSessionQuality({ cwd: dir, sessionDir, session });
+    assert.deepEqual(summary.briefContext, { briefs: 3, withQualityContext: 2 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

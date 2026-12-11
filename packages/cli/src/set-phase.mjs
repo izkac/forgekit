@@ -1090,14 +1090,18 @@ enforceDoneGate();
 // Commit range (CONTEXT.md): the commits `forge escapes` blames later fixes
 // against. Below every gate, so a refused done records none; no baseCommit or
 // no git means no range rather than half of one.
+const codeRoot =
+  typeof session.worktreePath === 'string' && session.worktreePath && fs.existsSync(session.worktreePath)
+    ? session.worktreePath
+    : REPO_ROOT;
 if (phase === 'done' && session.baseCommit) {
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: process.cwd(), encoding: 'utf8' });
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: codeRoot, encoding: 'utf8' });
   if (head.status === 0) session.commitRange = { base: session.baseCommit, head: head.stdout.trim() };
 }
 // Per nested repository (`forge new` recorded their bases). Always set at done,
 // `{}` when nothing moved, so a session recorded after this is never mistaken
 // for an older one whose nested ranges `forge escapes` must infer.
-if (phase === 'done') session.nestedCommitRanges = nestedCommitRanges(REPO_ROOT, session.nestedBaseCommits ?? {});
+if (phase === 'done') session.nestedCommitRanges = nestedCommitRanges(codeRoot, session.nestedBaseCommits ?? {});
 
 // Host telemetry on finish/done, and it has to happen *here* — before the
 // scorecard, which is what appends the sessions.jsonl digest, and the digest

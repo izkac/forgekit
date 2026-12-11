@@ -235,7 +235,7 @@ function qualityStep({ cwd, sessionDir, session, group, tasks, pre, qualityWaive
     return { ok: true, line: renderGroupQualityOneLiner(report) };
   }
 
-  const currentHash = currentGroupDiffHash({ cwd, sessionDir, session, group, exclude: qcfg.exclude });
+  const currentHash = currentGroupDiffHash({ cwd, sessionDir, session, group, exclude: qcfg.exclude, report });
   if (currentHash && report.diffHash && currentHash !== report.diffHash) {
     return {
       ok: false,
@@ -248,7 +248,7 @@ function qualityStep({ cwd, sessionDir, session, group, tasks, pre, qualityWaive
   if (active?.verdict === 'act' && !QUALITY_DISPOSITIONS.has(disp)) {
     return {
       ok: false,
-      detail: `quality report has unaddressed actionable items (${(active.items ?? []).filter((i) => i.bucket === 'act').length} act) — clean and re-assess, stamp --disposition report-only|reverted, or pass --quality-waived "<reason>"`,
+      detail: `quality report has unaddressed actionable items (${(active.items ?? []).filter((i) => i.bucket === 'act').length} act) — clean and re-assess, stamp --disposition reverted (if cleanup broke tests), or pass --quality-waived "<reason>"`,
     };
   }
 
@@ -342,7 +342,30 @@ export function closeGroup(opts) {
           committed = out;
           block.checkpoint = `committed ${String(out.sha).slice(0, 7)} (${out.files.length} file(s))`;
         } else {
-          block.checkpoint = `nothing committed — ${out.reason ?? 'no pending changes'}`;
+          // If the agent already committed this group via plain `git commit`,
+          // adopt HEAD as the group's checkpoint boundary so subsequent groups
+          // measure only their own commits instead of re-counting the whole session.
+          const headRes = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' });
+          const headSha = headRes.status === 0 ? headRes.stdout.trim() : '';
+          const lastSha = earlier.length ? earlier[earlier.length - 1].sha : (first.session.baseCommit ?? null);
+          const prevBase = retryBase ?? lastSha;
+          if (headSha && lastSha && headSha !== lastSha) {
+            const { dir: adoptDir, session: adoptSession } = loadSession(sessionId);
+            adoptSession.checkpoints = Array.isArray(adoptSession.checkpoints) ? adoptSession.checkpoints : [];
+            adoptSession.checkpoints.push({
+              group,
+              tasks: opts.tasks ?? null,
+              sha: headSha,
+              at: new Date().toISOString(),
+              adopted: true,
+              files: [],
+            });
+            saveSession(adoptDir, adoptSession);
+            committed = { committed: true, sha: headSha, groupRange: `${prevBase}..${headSha}`, files: [] };
+            block.checkpoint = `adopted HEAD ${headSha.slice(0, 7)} (already committed)`;
+          } else {
+            block.checkpoint = `nothing committed — ${out.reason ?? 'no pending changes'}`;
+          }
         }
       } catch {
         return fail('checkpoint', `unreadable checkpoint output: ${r.stdout.trim().slice(0, 200)}`);

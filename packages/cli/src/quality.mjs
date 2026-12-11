@@ -168,7 +168,7 @@ export function parseAddedLineRanges(diffText) {
  * @param {string[]} args
  */
 export function gitRun(cwd, args) {
-  return spawnSync('git', args, {
+  return spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -205,6 +205,115 @@ function listTrackedRepoFiles(cwd) {
 export function readFileAtRef(cwd, ref, relPath) {
   const res = gitRun(cwd, ['show', `${ref}:${toPosix(relPath)}`]);
   return res.status === 0 ? res.stdout : null;
+}
+
+/**
+ * Read many files at one git revision via a single `git cat-file --batch`
+ * process instead of spawning `git show` once per file.
+ * @param {string} cwd
+ * @param {string} ref
+ * @param {string[]} relPaths
+ * @returns {Map<string, string | null>}
+ */
+export function readFilesAtRef(cwd, ref, relPaths) {
+  /** @type {Map<string, string | null>} */
+  const out = new Map();
+  const unique = [...new Set(relPaths.map((p) => toPosix(p)).filter(Boolean))];
+  if (unique.length === 0) return out;
+
+  const input = `${unique.map((p) => `${ref}:${p}`).join('\n')}\n`;
+  const res = spawnSync('git', ['cat-file', '--batch'], {
+    cwd,
+    input,
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (res.status !== 0 || !Buffer.isBuffer(res.stdout)) {
+    for (const p of unique) out.set(p, readFileAtRef(cwd, ref, p));
+    return out;
+  }
+
+  const buf = res.stdout;
+  let offset = 0;
+  for (const p of unique) {
+    if (offset >= buf.length) {
+      out.set(p, null);
+      continue;
+    }
+    const nl = buf.indexOf(0x0a, offset);
+    if (nl === -1) {
+      out.set(p, null);
+      break;
+    }
+    const header = buf.subarray(offset, nl).toString('utf8').replace(/\r$/, '');
+    offset = nl + 1;
+    if (header.endsWith(' missing') || header.endsWith(' ambiguous')) {
+      out.set(p, null);
+      continue;
+    }
+    const parts = header.split(' ');
+    const type = parts[1];
+    const size = Number(parts[2]);
+    if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
+      out.set(p, null);
+      break;
+    }
+    const slice = buf.subarray(offset, offset + size);
+    offset += size + 1; // trailing LF after object payload
+    if (type === 'blob' && size <= 2 * 1024 * 1024 && !slice.includes(0)) {
+      out.set(p, slice.toString('utf8'));
+    } else {
+      out.set(p, null);
+    }
+  }
+  return out;
+}
+
+/**
+ * Split one unified `git diff -U0 -M` output into a map keyed by destination POSIX path.
+ * @param {string} cwd
+ * @param {string} baseCommit
+ * @param {string | null} headCommit
+ * @param {boolean} includeWorktree
+ * @returns {Map<string, string> | null}
+ */
+function collectDiffTextByFile(cwd, baseCommit, headCommit, includeWorktree) {
+  const diffArgs = headCommit && !includeWorktree
+    ? ['diff', '-U0', '-M', '--no-color', `${baseCommit}..${headCommit}`, '--', '.', ':(exclude).forge']
+    : ['diff', '-U0', '-M', '--no-color', baseCommit, '--', '.', ':(exclude).forge'];
+  const res = gitRun(cwd, diffArgs);
+  if (res.status !== 0) return null;
+
+  /** @type {Map<string, string>} */
+  const byFile = new Map();
+  const lines = res.stdout.split(/\r?\n/);
+  /** @type {string[]} */
+  let chunk = [];
+  const flush = () => {
+    if (chunk.length === 0) return;
+    let target = null;
+    for (const line of chunk) {
+      if (line.startsWith('+++ b/')) {
+        target = line.slice(6);
+        break;
+      }
+      if (line.startsWith('rename to ') || line.startsWith('copy to ')) {
+        target = line.slice(line.indexOf(' to ') + 4);
+      }
+    }
+    if (!target) {
+      const m = chunk[0].match(/^diff --git a\/.+ b\/(.+)$/);
+      if (m) target = m[1];
+    }
+    if (target) byFile.set(toPosix(target), chunk.join('\n'));
+    chunk = [];
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) flush();
+    if (line.startsWith('diff --git ') || chunk.length > 0) chunk.push(line);
+  }
+  flush();
+  return byFile;
 }
 
 /**
@@ -299,9 +408,10 @@ export function collectChangedEntries(opts) {
  * @param {{ path: string, status: string }} entry
  * @returns {string | null}
  */
-function readCurrentContent(cwd, headCommit, includeWorktree, entry) {
+function readCurrentContent(cwd, headCommit, includeWorktree, entry, prefetchedHead = null) {
   if (entry.status === 'D') return null;
   if (includeWorktree || !headCommit) return readWorktreeFile(cwd, entry.path);
+  if (prefetchedHead && prefetchedHead.has(entry.path)) return prefetchedHead.get(entry.path) ?? null;
   return readFileAtRef(cwd, headCommit, entry.path);
 }
 
@@ -322,10 +432,16 @@ export function computeDiffHash(opts) {
   if (!collected.ok) return null;
   const prevHashes = opts.previousFileHashes ?? null;
   const excludeGlobs = Array.isArray(opts.exclude) ? opts.exclude : [];
+  const includeWorktree = Boolean(opts.includeWorktree);
+  const headCommit = opts.headCommit ?? null;
+  const relevant = collected.entries.filter((e) => classifyQualityBucket(e.path, excludeGlobs) !== 'ignored');
+  const prefetchedHead =
+    !includeWorktree && headCommit
+      ? readFilesAtRef(opts.cwd, headCommit, relevant.filter((e) => e.status !== 'D').map((e) => e.path))
+      : null;
   const rows = [];
-  for (const entry of collected.entries) {
-    if (classifyQualityBucket(entry.path, excludeGlobs) === 'ignored') continue;
-    const content = readCurrentContent(opts.cwd, opts.headCommit ?? null, Boolean(opts.includeWorktree), entry);
+  for (const entry of relevant) {
+    const content = readCurrentContent(opts.cwd, headCommit, includeWorktree, entry, prefetchedHead);
     const h = hashText(content);
     if (prevHashes && prevHashes[entry.path] === h) continue;
     rows.push(`${entry.status}:${entry.path}:${h}`);
@@ -343,10 +459,11 @@ export function computeDiffHash(opts) {
  *   entry: { path: string, oldPath: string | null, status: string, untracked: boolean },
  *   baseContent: string | null,
  *   headContent: string | null,
+ *   prefetchedDiffText?: string,
  * }} args
  */
 function computeFileDiffLines(args) {
-  const { cwd, baseCommit, headCommit, includeWorktree, entry, baseContent, headContent } = args;
+  const { cwd, baseCommit, headCommit, includeWorktree, entry, baseContent, headContent, prefetchedDiffText } = args;
   const ext = path.posix.extname(entry.path).toLowerCase();
 
   if (entry.untracked || entry.status === 'A') {
@@ -374,12 +491,15 @@ function computeFileDiffLines(args) {
     };
   }
 
-  const pathArgs = entry.status === 'R' && entry.oldPath ? [entry.oldPath, entry.path] : [entry.path];
-  const diffArgs = headCommit && !includeWorktree
-    ? ['diff', '-U0', '-M', `${baseCommit}..${headCommit}`, '--', ...pathArgs]
-    : ['diff', '-U0', '-M', baseCommit, '--', ...pathArgs];
-  const res = gitRun(cwd, diffArgs);
-  const diffText = res.status === 0 ? res.stdout : '';
+  let diffText = prefetchedDiffText;
+  if (diffText === undefined) {
+    const pathArgs = entry.status === 'R' && entry.oldPath ? [entry.oldPath, entry.path] : [entry.path];
+    const diffArgs = headCommit && !includeWorktree
+      ? ['diff', '-U0', '-M', `${baseCommit}..${headCommit}`, '--', ...pathArgs]
+      : ['diff', '-U0', '-M', baseCommit, '--', ...pathArgs];
+    const res = gitRun(cwd, diffArgs);
+    diffText = res.status === 0 ? res.stdout : '';
+  }
   const addedRanges = parseAddedLineRanges(diffText);
 
   /** @type {string[]} */
@@ -572,20 +692,43 @@ export function assessRange(opts) {
   /** @type {Array<{ entry: { path: string, oldPath: string | null, status: string, untracked: boolean }, bucket: string, ext: string, baseContent: string | null, headContent: string | null, diff: ReturnType<typeof computeFileDiffLines> }>} */
   const records = [];
 
+  const nonIgnored = [];
   for (const entry of collected.entries) {
     const bucket = classifyQualityBucket(entry.path, excludeGlobs);
     if (bucket === 'ignored') {
       files.ignored.push(entry.path);
       continue;
     }
-    const headContent = readCurrentContent(cwd, headCommit, includeWorktree, entry);
+    nonIgnored.push({ entry, bucket });
+  }
+
+  const prefetchedHead =
+    !includeWorktree && headCommit
+      ? readFilesAtRef(cwd, headCommit, nonIgnored.filter((x) => x.entry.status !== 'D').map((x) => x.entry.path))
+      : null;
+
+  /** @type {Array<{ entry: { path: string, oldPath: string | null, status: string, untracked: boolean }, bucket: string, headContent: string | null }>} */
+  const activeEntries = [];
+  for (const { entry, bucket } of nonIgnored) {
+    const headContent = readCurrentContent(cwd, headCommit, includeWorktree, entry, prefetchedHead);
     const h = hashText(headContent);
     fileHashes[entry.path] = h;
     if (prevHashes && prevHashes[entry.path] === h) continue;
     hashRows.push(`${entry.status}:${entry.path}:${h}`);
+    activeEntries.push({ entry, bucket, headContent });
+  }
 
+  const baseLookups = activeEntries
+    .filter(({ entry }) => !entry.untracked && entry.status !== 'A')
+    .map(({ entry }) => entry.oldPath ?? entry.path);
+  const prefetchedBase = readFilesAtRef(cwd, baseCommit, baseLookups);
+  const needsDiff = activeEntries.some(({ entry }) => !entry.untracked && entry.status !== 'A' && entry.status !== 'D');
+  const diffByFile = needsDiff ? collectDiffTextByFile(cwd, baseCommit, headCommit, includeWorktree) : null;
+
+  for (const { entry, bucket, headContent } of activeEntries) {
     const baseLookup = entry.oldPath ?? entry.path;
-    const baseContent = entry.untracked || entry.status === 'A' ? null : readFileAtRef(cwd, baseCommit, baseLookup);
+    const baseContent =
+      entry.untracked || entry.status === 'A' ? null : (prefetchedBase.get(baseLookup) ?? null);
     const diff = computeFileDiffLines({
       cwd,
       baseCommit,
@@ -594,6 +737,7 @@ export function assessRange(opts) {
       entry,
       baseContent,
       headContent,
+      prefetchedDiffText: diffByFile?.get(entry.path),
     });
 
     const ext = path.posix.extname(entry.path).toLowerCase();
