@@ -3,14 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { leasePathFor } from './lib/lease.mjs';
 import { buildWindowsCommand } from './lease-cli.mjs';
+import { holdLeaseInChild } from './test-support/lease-holder.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/forge.mjs', import.meta.url));
-const MODULE_URL = pathToFileURL(fileURLToPath(new URL('./lib/lease.mjs', import.meta.url))).href;
-const HOLD_MS = 6000;
 const SESSION = 'sess-lease-cli';
 const SLUG = 'lease-cli-slug';
 const NAME_RULE = '^[a-z0-9][a-z0-9-]*$';
@@ -43,24 +42,9 @@ function markerCommand(code = 0) {
   return [process.execPath, '-e', `require('fs').writeFileSync(process.env.MARKER,'ran');process.exit(${code})`];
 }
 
-/** Another process takes lease `name` through the module and keeps it for HOLD_MS. */
+/** Another process takes lease `name` through the module and keeps it until `release()`. */
 function holdFromChild(cwd, name = 'db', slug = 'child-holder') {
-  const code = `
-    import(${JSON.stringify(MODULE_URL)}).then(({ acquireLease }) => {
-      const release = acquireLease({ cwd: ${JSON.stringify(cwd)}, name: ${JSON.stringify(name)}, sessionId: 'child-sess', slug: ${JSON.stringify(slug)}, pollMs: 25, notify: () => {} });
-      console.log('held');
-      setTimeout(() => { release(); }, ${HOLD_MS});
-    });
-  `;
-  const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const exited = new Promise((resolve) => child.on('exit', resolve));
-  const held = new Promise((resolve, reject) => {
-    child.stdout.on('data', (d) => {
-      if (String(d).includes('held')) resolve();
-    });
-    child.on('exit', () => reject(new Error('child exited before holding the lease')));
-  });
-  return { child, held, exited };
+  return holdLeaseInChild({ cwd, name, slug });
 }
 
 test('exit code passes through, the command ran under the lease, and the lease file is gone afterwards', () => {
@@ -104,21 +88,18 @@ test('exit 0 passes through and an arg with spaces and quotes reaches the comman
 test('a lease held past --wait-ms exits 75, names the lease and holder pid, and never runs the command', async () => {
   const dir = makeProject();
   const marker = path.join(dir, 'ran');
-  const { child, held } = holdFromChild(dir, 'db');
+  const { child, held, release } = holdFromChild(dir, 'db');
   await held;
-  const t0 = Date.now();
   const res = forge(dir, ['lease', 'db', '--wait-ms', '300', '--', ...markerCommand(0)], { MARKER: marker });
-  const elapsed = Date.now() - t0;
   try {
     assert.equal(res.status, 75, res.stderr);
     assert.match(res.stderr, /lease db busy/);
     assert.ok(res.stderr.includes('child-holder'), res.stderr);
     assert.ok(res.stderr.includes(`pid ${child.pid}`), res.stderr);
     assert.equal(fs.existsSync(marker), false, 'the command ran although the lease was busy');
-    assert.ok(elapsed < HOLD_MS, `waited ${elapsed}ms: as long as the holder held it`);
     assert.equal(JSON.parse(fs.readFileSync(leasePathFor(dir, 'db'), 'utf8')).pid, child.pid, 'holder is untouched');
   } finally {
-    child.kill();
+    release();
   }
 });
 
@@ -140,8 +121,8 @@ test('without --wait-ms the configured waitMs for that lease bounds the wait; --
     assert.equal(resB.status, 75, `${resB.error ?? ''}${resB.stderr}`);
     assert.equal(fs.existsSync(markerB), false);
   } finally {
-    a.child.kill();
-    b.child.kill();
+    a.release();
+    b.release();
   }
 });
 
@@ -183,7 +164,7 @@ test('lease list --json shows a held lease as alive with its holder; no leases p
   assert.equal(empty.stdout.trim(), 'no leases');
   assert.deepEqual(JSON.parse(forge(dir, ['lease', 'list', '--json']).stdout), []);
 
-  const { child, held } = holdFromChild(dir, 'db', 'list-holder');
+  const { child, held, release } = holdFromChild(dir, 'db', 'list-holder');
   await held;
   try {
     const res = forge(dir, ['lease', 'list', '--json']);
@@ -200,7 +181,7 @@ test('lease list --json shows a held lease as alive with its holder; no leases p
     assert.match(human.stdout, /^db {2}held by list-holder \(pid \d+, alive, since \S+\)$/m);
     assert.ok(human.stdout.includes(`pid ${child.pid}`), human.stdout);
   } finally {
-    child.kill();
+    release();
   }
 });
 
