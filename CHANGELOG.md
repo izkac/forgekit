@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.78 — 2026-12-11
 
 - **Quality gate & measurement hardening (from live `volo` and `helm` session analysis).**
   - **Worktree & nested-repo awareness:** `forge new --worktree-path <dir>` records `session.worktreePath` (and reads `baseCommit` / `nestedBaseCommits` / `commitRange` / `nestedCommitRanges` from it), `forge quality` accepts `--cwd <dir>` across all subcommands, and `forge quality --worktree` now folds nested repos.
