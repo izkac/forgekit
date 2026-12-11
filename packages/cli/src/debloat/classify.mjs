@@ -395,6 +395,112 @@ export function splitRustInlineTests(content) {
 }
 
 /**
+ * Count `{`, `}`, `(`, `)` characters in a stripped Rust code fragment.
+ * @param {string} text
+ */
+function countRustDelims(text) {
+  let opens = 0;
+  let closes = 0;
+  let parenDelta = 0;
+  for (const ch of text) {
+    if (ch === '{') opens += 1;
+    else if (ch === '}') closes += 1;
+    else if (ch === '(') parenDelta += 1;
+    else if (ch === ')') parenDelta -= 1;
+  }
+  return { opens, closes, parenDelta };
+}
+
+/**
+ * Return the 0-based line indices belonging to Rust `#[cfg(test)]` items and
+ * modules (`mod tests { ... }`, `mod foo;`, `use ...;`, `fn ... { ... }`,
+ * `thread_local! { ... }`, test-only struct fields, etc.), without treating
+ * production code after an early `#[cfg(test)]` declaration as test code.
+ *
+ * @param {string[]} lines
+ * @returns {Set<number>}
+ */
+export function findRustTestLineIndices(lines) {
+  /** @type {Set<number>} */
+  const testLines = new Set();
+  if (!lines.some((l) => l.includes('cfg('))) return testLines;
+
+  const commentState = { inBlock: false };
+  let pendingAttr = false;
+  /** @type {number[]} */
+  let pendingIndices = [];
+  let pendingParens = 0;
+  let pendingHasFn = false;
+  let inTestBlock = false;
+  let blockDepth = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const cleaned = stripRustLineForBraces(line, commentState);
+    const { opens, closes, parenDelta } = countRustDelims(cleaned);
+
+    if (inTestBlock) {
+      testLines.add(i);
+      blockDepth += opens - closes;
+      if (blockDepth <= 0) {
+        inTestBlock = false;
+        blockDepth = 0;
+      }
+      continue;
+    }
+
+    if (!pendingAttr) {
+      const m = line.match(RUST_CFG_TEST_RE);
+      if (!m || !/\btest\b/.test(m[1]) || /\bnot\s*\(\s*test\s*\)/.test(m[1])) continue;
+      const rest = stripRustLineForBraces(line.slice(m[0].length), { inBlock: false }).trim();
+      if (!rest || rest.startsWith('#[')) {
+        pendingAttr = true;
+        pendingIndices = [i];
+        pendingParens = 0;
+        pendingHasFn = false;
+        continue;
+      }
+      const rd = countRustDelims(rest);
+      testLines.add(i);
+      if (rd.opens > 0) {
+        blockDepth = rd.opens - rd.closes;
+        if (blockDepth > 0) inTestBlock = true;
+      } else if (!rest.endsWith(';') && !(rd.parenDelta <= 0 && !/\bfn\s+/.test(rest) && rest.endsWith(','))) {
+        pendingAttr = true;
+        pendingIndices = [i];
+        pendingParens = rd.parenDelta;
+        pendingHasFn = /\bfn\s+/.test(rest);
+      }
+      continue;
+    }
+
+    pendingIndices.push(i);
+    const trimmed = cleaned.trim();
+    if (!trimmed || trimmed.startsWith('#[')) continue;
+
+    pendingParens += parenDelta;
+    if (/\bfn\s+/.test(trimmed)) pendingHasFn = true;
+
+    if (opens > 0) {
+      for (const idx of pendingIndices) testLines.add(idx);
+      pendingIndices = [];
+      pendingAttr = false;
+      blockDepth = opens - closes;
+      if (blockDepth > 0) inTestBlock = true;
+      continue;
+    }
+
+    if (trimmed.endsWith(';') || (pendingParens <= 0 && !pendingHasFn && trimmed.endsWith(','))) {
+      for (const idx of pendingIndices) testLines.add(idx);
+      pendingIndices = [];
+      pendingAttr = false;
+    }
+  }
+
+  return testLines;
+}
+
+/**
  * List repo-relative files, honoring `.gitignore` when inside a git repo.
  * @param {string} repoRoot
  * @returns {string[]}

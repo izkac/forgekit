@@ -9,6 +9,18 @@
   `~/.agents/skills/forge/`. Run `forge init` (rules) and `forge overlay` (OpenSpec skills)
   in a project to pick up the fix.
 
+## 0.3.78 — 2026-12-11
+
+- **Quality gate & measurement hardening (from live `volo` and `helm` session analysis).**
+  - **Worktree & nested-repo awareness:** `forge new --worktree-path <dir>` records `session.worktreePath` (and reads `baseCommit` / `nestedBaseCommits` / `commitRange` / `nestedCommitRanges` from it), `forge quality` accepts `--cwd <dir>` across all subcommands, and `forge quality --worktree` now folds nested repos.
+  - **Durable ledger mirroring from linked worktrees:** `sessions.jsonl`, `scorecards.jsonl`, `deferrals.jsonl`, and `known-false.jsonl` mirror to the common main repo's `.forge/` when running in a linked git worktree, so deleting an ephemeral worktree no longer erases session history from `forge fleet report` and `forge analyze`.
+  - **Accurate Rust `#[cfg(test)]` handling (both directions):** replaced the naive first-match `rustTestStart` with brace-balanced `#[cfg(test)]` item/module detection — early `#[cfg(test)]` imports/modules/fields no longer blind `escape_hatch` checks on production lines below them, and inline `#[cfg(test)] mod tests { … }` blocks no longer emit production `hotspot_growth` / `complex_function` / `worsened_function` / `duplicate_intra_diff` `act` items.
+  - **No silent `report-only` bypasses on eligible `auto` groups:** `forge quality assess --disposition report-only` now refuses when policy requires `auto` cleanup (non-high-risk group with checkpoints enabled), and explicit `report-only`/`reverted` require `--reason`.
+  - **Per-group scoping for hand-committed groups:** `forge quality assess --group <name> --range <a>..<b>` pins a group assessment to an exact commit range, and `forge group close` adopts `HEAD` into `session.checkpoints` when the tree was already committed by hand so subsequent groups do not re-count the cumulative session diff.
+  - **Batched git reads in `forge quality`:** `assessRange` now batches `git cat-file --batch` and uses a single unified `git diff -U0 -M` instead of spawning `git show` + `git diff` per file (measured on a 235-file `helm` diff: 126s → 2.3s for code/complexity/duplication scanning).
+  - **Detector & metric hygiene:** `briefContext` now recognizes `## Quality context` summaries and referenced `common-brief.md` files; `dead_new_file` exempts `fuzz/` generators and standalone scripts (`#!` / `if __name__ == '__main__'`); raised `maxBuffer` on `git ls-tree` and integrity/precheck/checkpoint git commands to fix `ENOBUFS` on large repos like `helm`.
+- **Task test runs stay narrow.** A whole package suite (`cargo test -p <crate>`, `npm test -w <pkg>`) is no longer acceptable as a task's tier-2 command. The coordinator names a filter for each task's tests in the brief, and the implementer narrows a package-wide command it is given. Whole-package runs belong to the group close. Measured on a helm session: one task stamped two whole crates five times (red, green and re-stamps after fixes), 2 to 12.5 minutes a run.
+
 ## 0.3.77 — 2026-12-09
 
 - **Same-name functions no longer trip a false `worsened_function`.** The quality detector paired functions between base and head by bare name, last one winning, so a file with two `fn new` (different impl blocks) compared an unchanged 57-line `new` against the other 39-line one and flagged growth. Same-name functions now pair with an unchanged twin first, then in file order.

@@ -205,3 +205,124 @@ test('groupIsHighRisk: report-only only for the group holding a high-risk task l
   // A risky slug names the whole change.
   assert.equal(groupIsHighRisk(facts, { slug: 'oauth-login' }, '01-durable-store'), true);
 });
+
+test('forge quality assess --group refuses manual --disposition report-only on eligible auto groups and requires --reason', () => {
+  const { dir, sessionId } = makeTempForgeRepo();
+  try {
+    writeRel(dir, '.forge/config.json', JSON.stringify({ git: { checkpoint: 'per-group' } }));
+    writeRel(dir, 'src/work.mjs', 'function dead() { return 1; }\nexport const x = 2;\n');
+
+    const bypassed = runForge(dir, [
+      'quality', 'assess', '--group', 'group-01', '--disposition', 'report-only', '--reason', 'already committed', '--session', sessionId,
+    ]);
+    assert.equal(bypassed.status, 1);
+    assert.match(bypassed.stderr, /only allowed when cleanup policy is report-only/i);
+
+    const noReason = runForge(dir, [
+      'quality', 'assess', '--group', 'group-01', '--disposition', 'reverted', '--session', sessionId,
+    ]);
+    assert.equal(noReason.status, 1);
+    assert.match(noReason.stderr, /requires a non-empty --reason/i);
+
+    const reverted = runForge(dir, [
+      'quality', 'assess', '--group', 'group-01', '--disposition', 'reverted', '--reason', 'cleanup broke tests', '--session', sessionId,
+    ]);
+    assert.equal(reverted.status, 0, reverted.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('forge quality --worktree and assess honor session.worktreePath and fold nested repos inside it', () => {
+  const mainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-qwt-main-'));
+  const wtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-qwt-wt-'));
+  try {
+    // Initialize outer main repo and nested repo in main
+    git(mainDir, ['init']);
+    git(mainDir, ['config', 'user.email', 'test@example.com']);
+    git(mainDir, ['config', 'user.name', 'Test']);
+    writeRel(mainDir, 'README.md', '# main\n');
+    git(mainDir, ['add', '-A']);
+    git(mainDir, ['commit', '-m', 'init main']);
+
+    // Separate worktree dir with an outer repo + nested repo `web`
+    git(wtDir, ['init']);
+    git(wtDir, ['config', 'user.email', 'test@example.com']);
+    git(wtDir, ['config', 'user.name', 'Test']);
+    writeRel(wtDir, 'README.md', '# wt\n');
+    git(wtDir, ['add', '-A']);
+    git(wtDir, ['commit', '-m', 'init wt']);
+    const wtBase = git(wtDir, ['rev-parse', 'HEAD']);
+
+    const webDir = path.join(wtDir, 'web');
+    fs.mkdirSync(webDir, { recursive: true });
+    git(webDir, ['init']);
+    git(webDir, ['config', 'user.email', 'test@example.com']);
+    git(webDir, ['config', 'user.name', 'Test']);
+    writeRel(webDir, 'src/a.mjs', 'export const a = 1;\n');
+    git(webDir, ['add', '-A']);
+    git(webDir, ['commit', '-m', 'init web']);
+    const webBase = git(webDir, ['rev-parse', 'HEAD']);
+
+    // Create session in mainDir pointing worktreePath to wtDir
+    const sessionId = '20261211T000000Z-wt-111111';
+    const sessionDir = path.join(mainDir, '.forge', 'sessions', sessionId);
+    fs.mkdirSync(path.join(sessionDir, 'tasks'), { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionDir, 'session.json'),
+      JSON.stringify({
+        id: sessionId,
+        slug: 'wt',
+        phase: 'implement',
+        baseCommit: wtBase,
+        worktreePath: wtDir,
+        nestedBaseCommits: { web: webBase },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(mainDir, '.forge', 'active.json'), JSON.stringify({ sessionId }), 'utf8');
+
+    // Pollute mainDir with an unrelated debug print; edit nested repo in wtDir cleanly except one debug print
+    writeRel(mainDir, 'src/other-session.mjs', 'export function noise() { console.log(1); }\n');
+    writeRel(webDir, 'src/feature.mjs', 'export function feat() { console.log("hi"); return 1; }\n');
+
+    const wtRun = runForge(mainDir, ['quality', '--worktree', '--session', sessionId, '--json']);
+    assert.equal(wtRun.status, 0, wtRun.stderr);
+    const wtOut = JSON.parse(wtRun.stdout);
+    assert.equal(wtOut.verdict, 'act');
+    assert.ok(wtOut.items.some((i) => i.file === 'web/src/feature.mjs' && i.kind === 'debug_output'), JSON.stringify(wtOut.items));
+    assert.ok(!wtOut.items.some((i) => i.file.includes('other-session')), 'must not scan main checkout pollution');
+  } finally {
+    fs.rmSync(mainDir, { recursive: true, force: true });
+    fs.rmSync(wtDir, { recursive: true, force: true });
+  }
+});
+
+test('forge quality assess --group --range pins assessment to an exact commit range', () => {
+  const { dir, baseCommit, sessionId, sessionDir } = makeTempForgeRepo();
+  try {
+    writeRel(dir, 'src/g1.mjs', 'export function g1(x) { return x + 1; }\n');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-m', 'group 1']);
+    const g1Head = git(dir, ['rev-parse', 'HEAD']);
+
+    writeRel(dir, 'src/g2.mjs', 'function dead2() { return 0; }\nexport function g2(x) { return x + 2; }\n');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-m', 'group 2']);
+
+    const r = runForge(dir, [
+      'quality', 'assess', '--group', 'group-01', '--range', `${baseCommit}..${g1Head}`, '--session', sessionId, '--json',
+    ]);
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.verdict, 'note'); // only new_public_export from g1; g2's dead2 is excluded
+    assert.equal(out.rangeBase, baseCommit);
+    assert.equal(out.rangeHead, g1Head);
+    assert.ok(!out.items.some((i) => i.file === 'src/g2.mjs'));
+    const saved = JSON.parse(fs.readFileSync(path.join(sessionDir, 'tasks', 'group-01', 'quality.json'), 'utf8'));
+    assert.equal(saved.rangeBase, baseCommit);
+    assert.equal(saved.rangeHead, g1Head);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

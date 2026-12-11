@@ -861,3 +861,127 @@ test('review round 2: `#` is a comment only in Python; a commented-out catch is 
   assert.equal(hatch('src/tool.py', 2)?.bucket, 'note', 'a Python # why: comment above still justifies');
   assert.deepEqual(report.items.filter((i) => i.kind === 'empty_catch'), [], 'a commented-out catch is not code');
 });
+
+test('Rust #[cfg(test)] handles both directions: early test decls do not hide prod escape hatches, and inline mod tests are not prod act items', () => {
+  const dir = makeTempRepo();
+  try {
+    const bigTestBody = Array.from({ length: 205 }, (_, i) => `        let x${i} = ${i};`).join('\n');
+    writeRel(
+      dir,
+      'src/lib.rs',
+      [
+        '#[cfg(test)]',
+        'mod external_tests;',
+        '#[cfg(test)]',
+        'use std::fmt;',
+        'pub struct App {',
+        '    #[cfg(test)]',
+        '    pub probe: usize,',
+        '    pub count: usize,',
+        '}',
+        'pub fn run(val: Option<i32>) -> i32 {',
+        '    val.unwrap_or(0)',
+        '}',
+        '#[cfg(test)]',
+        'mod tests {',
+        '    #[test]',
+        '    fn giant_test_harness() {',
+        bigTestBody,
+        '        assert_eq!(x0, 0);',
+        '    }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    const base = commitAll(dir, 'base');
+
+    // Add an unjustified `.unwrap()` in prod AFTER the early `#[cfg(test)]` lines,
+    // grow the inline test function by 12 lines (would be `hotspot_growth` if misclassified as prod),
+    // add a long inline test function (65 SLOC), and duplicate an 8-line block inside `mod tests`.
+    const extraTestLines = Array.from({ length: 12 }, (_, i) => `        let y${i} = ${i};`).join('\n');
+    const longNewTest = Array.from({ length: 65 }, (_, i) => `        let z${i} = ${i};`).join('\n');
+    const dupBlock = [
+      '        let a = build_fixture("one");',
+      '        let b = build_fixture("two");',
+      '        let c = build_fixture("three");',
+      '        let d = build_fixture("four");',
+      '        let e = build_fixture("five");',
+      '        let f = build_fixture("six");',
+      '        assert_eq!(a + b + c + d + e + f, 6);',
+    ].join('\n');
+    writeRel(
+      dir,
+      'src/lib.rs',
+      [
+        '#[cfg(test)]',
+        'mod external_tests;',
+        '#[cfg(test)]',
+        'use std::fmt;',
+        'pub struct App {',
+        '    #[cfg(test)]',
+        '    pub probe: usize,',
+        '    pub count: usize,',
+        '}',
+        'pub fn run(val: Option<i32>) -> i32 {',
+        '    val.unwrap()',
+        '}',
+        '#[cfg(test)]',
+        'mod tests {',
+        '    #[test]',
+        '    fn giant_test_harness() {',
+        bigTestBody,
+        extraTestLines,
+        '        assert_eq!(x0, 0);',
+        '    }',
+        '    #[test]',
+        '    fn long_inline_test() {',
+        longNewTest,
+        '        assert_eq!(z0, 0);',
+        '    }',
+        '    #[test]',
+        '    fn dup_one() {',
+        dupBlock,
+        '    }',
+        '    #[test]',
+        '    fn dup_two() {',
+        dupBlock,
+        '    }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+
+    const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    // 1. Prod `.unwrap()` after early `#[cfg(test)]` decls MUST still be caught as act `escape_hatch`
+    assert.ok(
+      report.items.some((i) => i.bucket === 'act' && i.kind === 'escape_hatch' && i.file === 'src/lib.rs' && i.line === 11),
+      `expected act escape_hatch on prod line 11; got ${JSON.stringify(report.items)}`,
+    );
+    // 2. Inline `#[cfg(test)] mod tests` must NOT emit prod `hotspot_growth` or act `complex_function`/`worsened_function`/`duplicate_intra_diff`
+    assert.equal(report.items.filter((i) => i.kind === 'hotspot_growth').length, 0, 'inline test growth is not hotspot_growth');
+    assert.equal(
+      report.items.filter((i) => i.bucket === 'act' && (i.kind === 'complex_function' || i.kind === 'worsened_function' || i.kind === 'duplicate_intra_diff')).length,
+      0,
+      `inline test complexity/duplication must be note, not act: ${JSON.stringify(report.items)}`,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dead_new_file exempts fuzz generators and standalone executable scripts', () => {
+  const dir = makeTempRepo();
+  try {
+    writeRel(dir, 'src/keep.mjs', 'export const keep = 1;\n');
+    const base = commitAll(dir, 'base');
+    writeRel(dir, 'crates/vfs/fuzz/generate_corpus.py', 'def gen():\n    return b"ok"\n');
+    writeRel(dir, 'tools/check_all.py', 'def main():\n    pass\n\nif __name__ == "__main__":\n    main()\n');
+    writeRel(dir, 'src/orphan_helper.mjs', 'export function nobodyCallsMe() { return 1; }\n');
+
+    const report = assessRange({ cwd: dir, baseCommit: base, includeWorktree: true });
+    const deadFiles = report.items.filter((i) => i.kind === 'dead_new_file').map((i) => i.file);
+    assert.deepEqual(deadFiles, ['src/orphan_helper.mjs']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

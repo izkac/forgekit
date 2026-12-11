@@ -23,26 +23,34 @@ import { resolveQualityConfig } from './quality-config.mjs';
 import { buildQualityContext, renderQualityContextMarkdown } from './quality-context.mjs';
 import {
   assessGroup,
-  collectPreviousGroupFileHashes,
-  gatherSessionContext,
+  assessWorktree,
   renderGroupQualityMarkdown,
   renderGroupQualityOneLiner,
   renderSessionQualityMarkdown,
-  resolveGroupBaseCommit,
+  resolveQualityCwd,
   summarizeSessionQuality,
 } from './quality-report.mjs';
 
 const USAGE = `Usage:
-  forge quality assess --group <name> [--tasks <ids>] [--disposition report-only|reverted|applied|none-needed] [--reason "<why>"] [--session <id>] [--json]
-  forge quality assess --session [--session <id>] [--json]
-  forge quality summary [--session <id>] [--json]
-  forge quality --worktree [--session <id>] [--json]
-  forge quality --range <a>..<b> [--json]
-  forge quality context --files <a,b> [--text "<task text>"] [--session <id>] [--json]
+  forge quality assess --group <name> [--tasks <ids>] [--range <a>..<b>] [--cwd <dir>] [--disposition report-only|reverted|applied|none-needed] [--reason "<why>"] [--session <id>] [--json]
+  forge quality assess --session [--cwd <dir>] [--session <id>] [--json]
+  forge quality summary [--cwd <dir>] [--session <id>] [--json]
+  forge quality --worktree [--cwd <dir>] [--session <id>] [--json]
+  forge quality --range <a>..<b> [--cwd <dir>] [--json]
+  forge quality context --files <a,b> [--text "<task text>"] [--cwd <dir>] [--session <id>] [--json]
 `;
 
 const VALID_DISPOSITIONS = new Set(['report-only', 'reverted', 'applied', 'none-needed']);
-const VALUE_FLAGS = { '--group': 'group', '--tasks': 'tasks', '--range': 'range', '--reason': 'reason', '--text': 'text' };
+const VALUE_FLAGS = {
+  '--group': 'group',
+  '--tasks': 'tasks',
+  '--range': 'range',
+  '--reason': 'reason',
+  '--text': 'text',
+  '--cwd': 'worktreeCwd',
+  '--worktree-path': 'worktreeCwd',
+  '--workdir': 'worktreeCwd',
+};
 
 /**
  * Parse `forge quality` CLI arguments.
@@ -58,6 +66,7 @@ export function parseQualityArgs(argv) {
     disposition: null,
     reason: null,
     worktree: false,
+    worktreeCwd: null,
     files: null,
     text: null,
     sessionScope: false,
@@ -158,7 +167,8 @@ ${USAGE}`);
   let session = null;
   if (opts.sessionId) session = loadSession(resolveSessionOrExit(opts.sessionId, { command: 'forge quality context', strict: false })).session;
   const qcfg = resolveQualityConfig({ cwd, session });
-  const ctx = buildQualityContext({ cwd, files: opts.files, text: opts.text ?? '', thresholds: qcfg.thresholds, exclude: qcfg.exclude });
+  const scanCwd = resolveQualityCwd(cwd, session, opts.worktreeCwd);
+  const ctx = buildQualityContext({ cwd: scanCwd, files: opts.files, text: opts.text ?? '', thresholds: qcfg.thresholds, exclude: qcfg.exclude });
   process.stdout.write(opts.json ? `${JSON.stringify(ctx, null, 2)}
 ` : renderQualityContextMarkdown(ctx));
   process.exit(0);
@@ -183,11 +193,12 @@ function runCli() {
   if (opts.subcommand === 'context') runContext(cwd, opts);
 
   // 1. Session-less `--range <a>..<b>`
-  if (opts.range) {
+  if (opts.range && opts.subcommand !== 'assess') {
     const { baseCommit, headCommit } = splitRange(opts.range);
     const qcfg = resolveQualityConfig({ cwd });
+    const scanCwd = resolveQualityCwd(cwd, null, opts.worktreeCwd);
     const report = assessRange({
-      cwd,
+      cwd: scanCwd,
       baseCommit,
       headCommit,
       includeWorktree: false,
@@ -204,7 +215,6 @@ function runCli() {
 
   // 2. Implementer self-check `--worktree` (works with or without an active Forge session)
   if (opts.worktree) {
-    let baseCommit = 'HEAD';
     let session = null;
     let sessionDir = null;
     try {
@@ -213,24 +223,19 @@ function runCli() {
         const loaded = loadSession(resolved.id);
         session = loaded.session;
         sessionDir = loaded.dir;
-        baseCommit = resolveGroupBaseCommit(session) ?? 'HEAD';
       }
     } catch {
-      baseCommit = 'HEAD';
+      session = null;
+      sessionDir = null;
     }
     const qcfg = resolveQualityConfig({ cwd, session });
-    const ctx = session && sessionDir ? gatherSessionContext({ cwd, sessionDir, session }) : null;
-    const prevHashes = session && sessionDir ? collectPreviousGroupFileHashes(cwd, sessionDir, null) : null;
-    const report = assessRange({
+    const report = assessWorktree({
       cwd,
-      baseCommit,
-      includeWorktree: true,
+      sessionDir,
+      session,
+      worktreeCwd: opts.worktreeCwd,
       thresholds: qcfg.thresholds,
       exclude: qcfg.exclude,
-      previousFileHashes: prevHashes,
-      knownDeferrals: ctx?.knownDeferrals,
-      plannedFiles: ctx?.plannedFiles,
-      spineOwners: ctx?.spineOwners,
     });
     if (!report.available) {
       process.stderr.write(`forge quality: ${report.reason}\n`);
@@ -252,6 +257,7 @@ function runCli() {
       cwd,
       sessionDir,
       session,
+      worktreeCwd: opts.worktreeCwd,
       wholeRepoDup: true,
       writeFiles: true,
       thresholds: qcfg.thresholds,
@@ -270,13 +276,6 @@ function runCli() {
     const sid = resolveSessionOrExit(opts.sessionId, { command: 'forge quality assess', strict: false });
     const { dir: sessionDir, session } = loadSession(sid);
     const qcfg = resolveQualityConfig({ cwd, session });
-    const explicitDisposition = opts.disposition
-      ? {
-          status: opts.disposition,
-          ...(opts.reason ? { reason: opts.reason } : {}),
-          ...(opts.disposition === 'applied' ? { appliedAt: new Date().toISOString() } : { at: new Date().toISOString() }),
-        }
-      : null;
     const checkpointMode = loadProjectConfig(cwd)?.git?.checkpoint ?? 'off';
     const highRisk = groupIsHighRisk(collectPlanFacts({ cwd, session }), session, opts.group);
     const autoReportOnlyReason =
@@ -287,12 +286,34 @@ function runCli() {
           : highRisk
             ? 'high-risk group (report-only for capable reviewer)'
             : null;
+    if ((opts.disposition === 'report-only' || opts.disposition === 'reverted') && !(opts.reason && opts.reason.trim())) {
+      process.stderr.write(`forge quality assess: --disposition ${opts.disposition} requires a non-empty --reason "<why>".\n`);
+      process.exit(1);
+    }
+    if (opts.disposition === 'report-only' && !autoReportOnlyReason) {
+      process.stderr.write(
+        'forge quality assess: --disposition report-only is only allowed when cleanup policy is report-only ' +
+          '(brisk/lite pace, quality.cleanup != auto, git.checkpoint = off, or high-risk group). ' +
+          'Clean and re-assess, stamp --disposition reverted if cleanup broke tests, or waive honestly with ' +
+          `\`forge group close --group ${opts.group} --quality-waived "<reason>"\`.\n`,
+      );
+      process.exit(1);
+    }
+    const explicitDisposition = opts.disposition
+      ? {
+          status: opts.disposition,
+          ...(opts.reason ? { reason: opts.reason } : {}),
+          ...(opts.disposition === 'applied' ? { appliedAt: new Date().toISOString() } : { at: new Date().toISOString() }),
+        }
+      : null;
     const { report } = assessGroup({
       cwd,
       sessionDir,
       session,
       group: opts.group,
       tasks: opts.tasks,
+      range: opts.range ? splitRange(opts.range) : null,
+      worktreeCwd: opts.worktreeCwd,
       thresholds: qcfg.thresholds,
       exclude: qcfg.exclude,
       disposition: explicitDisposition,

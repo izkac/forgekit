@@ -871,3 +871,51 @@ test('refutations are promoted to .forge/known-false.jsonl and replaced per sess
   const empty = makeSession(root, 's2');
   assert.equal(appendKnownFalseLedger({ cwd: root, sessionDir: empty.sessionDir, session: empty.session }), 0);
 });
+
+test('linked git worktree mirrors durable ledgers to the common main repository .forge/', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { appendScorecardLedger } = await import('./score.mjs');
+  const mainRepo = tmp('forge-ledger-main-');
+  const wtRepo = path.join(tmpdir(), `forge-ledger-wt-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: mainRepo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRepo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: mainRepo });
+    fs.writeFileSync(path.join(mainRepo, 'README.md'), '# main\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: mainRepo });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: mainRepo });
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'feat/wt', wtRepo], { cwd: mainRepo });
+
+    const { sessionDir, session } = makeSession(wtRepo, 's-wt');
+    fs.writeFileSync(
+      path.join(sessionDir, 'known-false.jsonl'),
+      `${JSON.stringify({ id: 'KF1', task: '1.1', claim: 'c', actual: 'a', source: 'reviewer', at: 'now' })}\n`,
+    );
+    const card = {
+      scoredAt: new Date().toISOString(),
+      sessionId: 's-wt',
+      slug: 'wt-slug',
+      openspecChange: 'add-billing',
+      score: 92,
+      grade: 'A',
+      integrityOk: true,
+      caps: [],
+      checks: [],
+    };
+    appendSessionDigest({ cwd: wtRepo, sessionDir, session, card });
+    appendScorecardLedger(sessionDir, card, session);
+    appendKnownFalseLedger({ cwd: wtRepo, sessionDir, session });
+
+    // Remove the linked worktree and verify all durable records survived in mainRepo/.forge/
+    execFileSync('git', ['worktree', 'remove', '--force', wtRepo], { cwd: mainRepo });
+    assert.equal(readLedger(path.join(mainRepo, '.forge', 'sessions.jsonl')).some((e) => e.sessionId === 's-wt'), true);
+    assert.equal(readLedger(path.join(mainRepo, '.forge', 'scorecards.jsonl')).some((e) => e.sessionId === 's-wt'), true);
+    assert.equal(readLedger(path.join(mainRepo, '.forge', 'known-false.jsonl')).some((e) => e.sessionId === 's-wt'), true);
+  } finally {
+    try {
+      execFileSync('git', ['worktree', 'remove', '--force', wtRepo], { cwd: mainRepo, stdio: 'ignore' });
+    } catch { /* already removed */ }
+    fs.rmSync(wtRepo, { recursive: true, force: true });
+    fs.rmSync(mainRepo, { recursive: true, force: true });
+  }
+});

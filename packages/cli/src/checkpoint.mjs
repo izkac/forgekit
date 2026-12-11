@@ -55,7 +55,7 @@ Enable per project in .forge/config.json:
  * @param {string[]} args
  */
 function git(cwd, args) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8' });
+  return spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
 /**

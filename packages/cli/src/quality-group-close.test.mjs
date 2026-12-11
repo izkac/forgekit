@@ -251,3 +251,36 @@ test('high-risk group auto-records report-only disposition during assess and clo
     fs.rmSync(f.fleetHome, { recursive: true, force: true });
   }
 });
+
+test('forge group close adopts HEAD when a group was already committed by hand so the next group does not double-count', () => {
+  const f = makeBehaviorProject({ config: { git: { checkpoint: 'per-group' } } });
+  try {
+    // Clean group-01 (import work.mjs from index.mjs so it is not an orphan dead_new_file) and commit by hand
+    fs.writeFileSync(path.join(f.cwd, 'src', 'work.mjs'), 'export function work(x) { return x + 1; }\n', 'utf8');
+    fs.writeFileSync(path.join(f.cwd, 'src', 'index.mjs'), 'import { work } from "./work.mjs";\nexport const run = () => work(1);\n', 'utf8');
+    git(f.cwd, 'add', '-A');
+    git(f.cwd, 'commit', '-q', '-m', 'manual group 1 commit');
+    const g1Head = git(f.cwd, 'rev-parse', 'HEAD');
+
+    assert.equal(runForge(f.cwd, ['quality', 'assess', '--group', 'group-01', '--session', f.sessionId], f.fleetDir).status, 0);
+    const close1 = runForge(f.cwd, ['group', 'close', '--group', 'group-01', '--tasks', '1.1', '--session', f.sessionId], f.fleetDir);
+    assert.equal(close1.status, 0, close1.stderr);
+    assert.match(close1.stdout, /adopted HEAD /);
+
+    const sessAfter1 = JSON.parse(fs.readFileSync(path.join(f.sessionDir, 'session.json'), 'utf8'));
+    assert.equal(sessAfter1.checkpoints.length, 1);
+    assert.equal(sessAfter1.checkpoints[0].sha, g1Head);
+    assert.equal(sessAfter1.checkpoints[0].adopted, true);
+
+    // Group 2 adds a new file; assessing group-02 must measure ONLY group 2, not group 1
+    fs.writeFileSync(path.join(f.cwd, 'src', 'second.mjs'), 'export function second() { return 2; }\n', 'utf8');
+    const assess2 = runForge(f.cwd, ['quality', 'assess', '--group', 'group-02', '--session', f.sessionId, '--json'], f.fleetDir);
+    assert.equal(assess2.status, 0, assess2.stderr);
+    const q2 = JSON.parse(assess2.stdout);
+    assert.equal(q2.baseCommit, g1Head);
+    assert.deepEqual(q2.size.files.newFiles, ['src/second.mjs']);
+  } finally {
+    fs.rmSync(f.cwd, { recursive: true, force: true });
+    fs.rmSync(f.fleetHome, { recursive: true, force: true });
+  }
+});

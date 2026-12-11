@@ -365,6 +365,52 @@ function forgeDirOf(opts, sessionDir) {
 }
 
 /**
+ * When `forgeDir` lives inside a linked git worktree, return the parent main
+ * checkout's `.forge` directory so durable ledgers survive worktree removal.
+ * Returns null for ordinary repos, submodules, or unreadable metadata.
+ *
+ * @param {string} forgeDir
+ * @returns {string | null}
+ */
+export function commonRepoForgeDir(forgeDir) {
+  const projectRoot = path.dirname(path.resolve(forgeDir));
+  try {
+    const gitPath = path.join(projectRoot, '.git');
+    if (!fs.statSync(gitPath).isFile()) return null;
+    const pointer = fs.readFileSync(gitPath, 'utf8').trim();
+    const match = /^gitdir:\s*(.+)$/.exec(pointer);
+    if (!match) return null;
+    const gitDir = path.resolve(projectRoot, match[1]);
+    const common = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+    if (!common) return null;
+    const commonDir = path.resolve(gitDir, common);
+    if (path.basename(commonDir) !== '.git') return null;
+    const mainRoot = path.dirname(commonDir);
+    if (path.resolve(mainRoot) === path.resolve(projectRoot) || !fs.existsSync(mainRoot)) return null;
+    return path.join(mainRoot, '.forge');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Append lines to a project ledger, mirroring to the common repository's
+ * `.forge/` when invoked from a linked git worktree.
+ * @param {string} forgeDir
+ * @param {string} fileName
+ * @param {Record<string, any>[]} lines
+ * @param {(entry: Record<string, any>) => boolean} [replaceWhen]
+ */
+function appendProjectLedger(forgeDir, fileName, lines, replaceWhen) {
+  const written = appendLines(path.join(forgeDir, fileName), lines, replaceWhen);
+  const commonForgeDir = commonRepoForgeDir(forgeDir);
+  if (commonForgeDir) {
+    appendLines(path.join(commonForgeDir, fileName), lines, replaceWhen);
+  }
+  return written;
+}
+
+/**
  * One line summarising how a session actually went — the fields a later
  * analysis would otherwise have to reconstruct from deleted directories.
  *
@@ -518,8 +564,9 @@ export function appendSessionDigest(opts) {
       // Informational change-size / complexity / cleanup rollup (null when unavailable).
       quality: compactQualityDigest(opts.card?.quality),
     };
-    return appendLines(
-      path.join(forgeDirOf(opts, sessionDir), 'sessions.jsonl'),
+    return appendProjectLedger(
+      forgeDirOf(opts, sessionDir),
+      'sessions.jsonl',
       [entry],
       (e) => e.sessionId === entry.sessionId,
     );
@@ -552,8 +599,9 @@ export function appendKnownFalseLedger(opts) {
       at: r.at ?? null,
       carriedAt: new Date().toISOString(),
     }));
-    return appendLines(
-      projectKnownFalsePath(forgeDirOf(opts, sessionDir)),
+    return appendProjectLedger(
+      forgeDirOf(opts, sessionDir),
+      'known-false.jsonl',
       lines,
       (e) => e.sessionId === (session.id ?? null),
     );
@@ -582,8 +630,9 @@ export function appendDeferralLedger(opts) {
       createdAt: d.createdAt ?? null,
       carriedAt: new Date().toISOString(),
     }));
-    return appendLines(
-      path.join(forgeDirOf(opts, sessionDir), 'deferrals.jsonl'),
+    return appendProjectLedger(
+      forgeDirOf(opts, sessionDir),
+      'deferrals.jsonl',
       lines,
       (e) => e.sessionId === (session.id ?? null),
     );

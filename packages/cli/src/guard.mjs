@@ -225,6 +225,7 @@ export function makeGitLsTree({
       const result = spawnSync('git', ['ls-tree', '-r', '-z', '--name-only', baseCommit], {
         cwd,
         encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
       });
       if (result.error || result.status !== 0) {
         const reason = result.error ? result.error.message : String(result.stderr || '').trim();

@@ -848,7 +848,7 @@ function changedGuardCandidatePaths({ cwd, baseCommit }) {
   const result = spawnSync(
     'git',
     ['diff', '--name-status', '-z', '--no-renames', '--diff-filter=MDT', baseCommit],
-    { cwd, encoding: 'utf8' },
+    { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   );
   if (result.error || result.status !== 0) {
     const reason = result.error ? result.error.message : String(result.stderr || '').trim();
@@ -898,7 +898,10 @@ function makeArchiveMoveLookup({ repoRoot, session, baseCommit }) {
     if (!relPath.startsWith(prefix)) return false;
     const archivedFile = path.join(archivedDir, relPath.slice(prefix.length));
     if (!fs.existsSync(archivedFile)) return false;
-    const base = spawnSync('git', ['show', `${baseCommit}:${relPath}`], { cwd: repoRoot });
+    const base = spawnSync('git', ['show', `${baseCommit}:${relPath}`], {
+      cwd: repoRoot,
+      maxBuffer: 64 * 1024 * 1024,
+    });
     if (base.error || base.status !== 0) return false;
     return Buffer.compare(base.stdout, fs.readFileSync(archivedFile)) === 0;
   };
@@ -1552,7 +1555,7 @@ function reportProblem(group, qPath) {
   const active = report?.after ?? report;
   if (active?.verdict !== 'act' || QUALITY_DISPOSITIONS.has(report?.disposition?.status)) return null;
   const act = (active?.items ?? []).filter((i) => i.bucket === 'act').length;
-  return `group ${group}: ${act} act quality item(s) with no disposition — clean and re-assess, record report-only/reverted with a reason, or run forge group close --group ${group} --quality-waived "<reason>"`;
+  return `group ${group}: ${act} act quality item(s) with no disposition — clean and re-assess, stamp --disposition reverted (if cleanup broke tests), or run forge group close --group ${group} --quality-waived "<reason>"`;
 }
 
 /**

@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import {
   SOURCE_EXTENSIONS,
   classifyFile,
+  findRustTestLineIndices,
   listRepoFiles,
   toPosix,
 } from './debloat/classify.mjs';
@@ -42,7 +43,8 @@ const PRIVATE_FN_RE = /^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/;
 const EXPORT_DECL_RE = /^\s*export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)/;
 const ENTRYPOINT_STEMS = new Set(['index', 'main', 'app', 'server', 'cli', 'mod', 'lib', 'build', '__init__', 'setup']);
 const ARTIFACT_JSON_RE = /(^|\/)(evidence|snapshots|__snapshots__)(\/|$)/i;
-const CLI_PATH_RE = /(^|\/)(bin|scripts)(\/|$)|-cli\.[a-z]+$/i;
+const CLI_PATH_RE = /(^|\/)(bin|scripts|fuzz)(\/|$)|-cli\.[a-z]+$/i;
+const SCRIPT_MAIN_RE = /^(?:#!|\s*if\s+__name__\s*==\s*['"]__main__['"]\s*:)/m;
 
 /**
  * @param {number} lineNo
@@ -116,9 +118,9 @@ function takeBaseMatch(pool, fn) {
  * @returns {boolean} true when it emitted `hotspot_growth`, which replaces
  *   `worsened_function`; otherwise the normal worsened check still runs
  */
-function recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced) {
+function recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced, effectiveBucket = rec.bucket) {
   const isHotspot =
-    rec.bucket === 'prod' && (prev.cyclomatic >= thresholds.hotspotCyclomatic || prev.sloc >= thresholds.hotspotSloc);
+    effectiveBucket === 'prod' && (prev.cyclomatic >= thresholds.hotspotCyclomatic || prev.sloc >= thresholds.hotspotSloc);
   if (!isHotspot) return false;
   const diffCyc = fn.cyclomatic - prev.cyclomatic;
   const diffSloc = fn.sloc - prev.sloc;
@@ -177,11 +179,16 @@ export function detectComplexityDelta(records, thresholds) {
     const baseCx = rec.baseContent !== null
       ? analyzeFileComplexity(rec.entry.path, rec.baseContent, rec.ext)
       : { imports: 0, max_depth: 0, total_branches: 0, functions: [] };
+    const rustTestLines =
+      rec.bucket === 'prod' && RS_EXTS.has(rec.ext)
+        ? findRustTestLineIndices(rec.headContent.split(/\r?\n/))
+        : null;
 
     const basePool = groupByName(baseCx.functions);
 
     for (const fn of headCx.functions) {
       const prev = takeBaseMatch(basePool, fn);
+      const effectiveBucket = rustTestLines?.has(fn.line - 1) ? 'tests' : rec.bucket;
       const bodyDepth = controlDepth(fn);
       const prevBodyDepth = prev ? controlDepth(prev) : 0;
       if (!prev) {
@@ -203,7 +210,7 @@ export function detectComplexityDelta(records, thresholds) {
             maxDepth: bodyDepth,
           });
           items.push({
-            bucket: rec.bucket === 'prod' || overCyc ? 'act' : 'note',
+            bucket: effectiveBucket === 'prod' || overCyc ? 'act' : 'note',
             kind: 'complex_function',
             file: rec.entry.path,
             line: fn.line,
@@ -223,7 +230,7 @@ export function detectComplexityDelta(records, thresholds) {
           }
         }
         // hotspot_growth replaces worsened_function for that function.
-        if (recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced)) continue;
+        if (recordHotspotChange(rec, fn, prev, thresholds, items, hotspotsReduced, effectiveBucket)) continue;
         const wasOver =
           prev.cyclomatic >= thresholds.maxCyclomaticActionable ||
           prev.sloc > thresholds.longFunctionSloc ||
@@ -250,7 +257,7 @@ export function detectComplexityDelta(records, thresholds) {
             afterDepth: bodyDepth,
           });
           items.push({
-            bucket: rec.bucket === 'prod' ? 'act' : 'note',
+            bucket: effectiveBucket === 'prod' ? 'act' : 'note',
             kind: 'worsened_function',
             file: rec.entry.path,
             line: fn.line,
@@ -370,15 +377,17 @@ function fileWindowDigests(content, ext, windowSize, firstNormFilter = null) {
  * @param {Map<string, Array<[number, number]>>} rangesByFile
  * @param {number} windowSize
  */
-function findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize) {
+function findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize, rustTestByFile = new Map()) {
   /** @type {Map<string, Array<{ file: string, start: number, end: number, preview: string }>>} */
   const diffIndex = new Map();
   /** @type {Set<string>} */
   const firstNorms = new Set();
   for (const item of diffItems) {
     const ranges = rangesByFile.get(item.file) ?? [];
+    const testLines = rustTestByFile.get(item.file);
     for (const w of fileWindowDigests(item.content, item.ext, windowSize)) {
       if (!overlapsRanges(w.start, w.end, ranges)) continue;
+      if (testLines && testLines.has(w.start - 1)) continue;
       firstNorms.add(w.firstNorm);
       const list = diffIndex.get(w.digest);
       const entry = { file: item.file, start: w.start, end: w.end, preview: w.preview };
@@ -442,6 +451,15 @@ export function detectDiffDuplication(cwd, records, opts) {
   const seenRepo = [];
   let duplicatedLines = 0;
 
+  /** @type {Map<string, Set<number>>} */
+  const rustTestByFile = new Map();
+  for (const rec of records) {
+    if (rec.bucket === 'prod' && RS_EXTS.has(rec.ext) && rec.headContent !== null) {
+      const testLines = findRustTestLineIndices(rec.headContent.split(/\r?\n/));
+      if (testLines.size > 0) rustTestByFile.set(rec.entry.path, testLines);
+    }
+  }
+
   for (const scope of ['prod', 'tests']) {
     const scopeItems = records
       .filter((r) => r.bucket === scope && SOURCE_EXTENSIONS.has(r.ext) && r.headContent !== null)
@@ -457,16 +475,20 @@ export function detectDiffDuplication(cwd, records, opts) {
       if (overlapping.length < 2) continue;
       if (isAdjacentDuplicate(seenIntra, overlapping[0].file, overlapping[0].start, windowSize)) continue;
       seenIntra.push({ file: overlapping[0].file, line: overlapping[0].start });
-      intraDiff.push({ ...c, scope });
+      const allInRustTests =
+        scope === 'prod' &&
+        overlapping.every((loc) => rustTestByFile.get(loc.file)?.has(loc.start - 1) === true);
+      const effectiveScope = allInRustTests ? 'tests' : scope;
+      intraDiff.push({ ...c, scope: effectiveScope });
       duplicatedLines += (overlapping.length - 1) * c.lines;
       items.push(
         makeItem(
-          scope === 'prod' ? 'act' : 'note',
+          effectiveScope === 'prod' ? 'act' : 'note',
           'duplicate_intra_diff',
           overlapping[0].file,
           overlapping[0].start,
           `${overlapping.length} copies × ${c.lines}+ lines`,
-          `Duplicated ${scope} block within diff: ${c.locations.join(', ')}`,
+          `Duplicated ${effectiveScope} block within diff: ${c.locations.join(', ')}`,
         ),
       );
     }
@@ -506,7 +528,7 @@ export function detectDiffDuplication(cwd, records, opts) {
         content: /** @type {string} */ (r.headContent),
         ext: r.ext,
       }));
-      const repoClusters = findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize);
+      const repoClusters = findDiffVsRepoDuplicates(diffItems, repoItems, rangesByFile, windowSize, rustTestByFile);
       for (const c of repoClusters) {
         if (isAdjacentDuplicate(seenRepo, c.inDiff[0].file, c.inDiff[0].start, windowSize)) continue;
         seenRepo.push({ file: c.inDiff[0].file, line: c.inDiff[0].start });
@@ -578,7 +600,6 @@ const JUSTIFIED_C_RE = /(?:^|\s)(?:\/\/|\/\*).*\b(?:why|reason|SAFETY)\s*:/i;
 /** A catch whose block opens at line end (`catch (e) {` with no comment after it). */
 const CATCH_OPEN_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*$/;
 const ESLINT_REASON_RE = /eslint-disable.*\s--\s+\S/;
-const RUST_TEST_MODULE_RE = /^\s*#\[cfg\(test\)\]/;
 
 /**
  * Escape hatch on one added prod line, or null. Justified on the line or the
@@ -599,27 +620,14 @@ function escapeHatchOnLine(raw, code, prevRaw, ext) {
 }
 
 /**
- * First line index of a Rust inline `#[cfg(test)]` module (test code from
- * there on), or Infinity. ponytail: assumes the test module closes the file,
- * the usual layout; a mid-file test module would hide prod lines after it.
- * @param {string[]} lines
- * @param {string} ext
- */
-function rustTestStart(lines, ext) {
-  if (!RS_EXTS.has(ext)) return Infinity;
-  const idx = lines.findIndex((l) => RUST_TEST_MODULE_RE.test(l));
-  return idx === -1 ? Infinity : idx;
-}
-
-/**
  * Swallowed errors and escape hatches on one added prod line.
  * @param {{ entry: { path: string }, ext: string }} rec
  * @param {string[]} lines
  * @param {number} idx 0-based line index
  * @param {string} cleaned the line with strings and comments stripped
- * @param {number} testStart index where a Rust inline test module begins
+ * @param {boolean} inRustTest whether this line sits inside a Rust `#[cfg(test)]` item/module
  */
-function shortcutItems(rec, lines, idx, cleaned, testStart) {
+function shortcutItems(rec, lines, idx, cleaned, inRustTest) {
   const out = [];
   const raw = lines[idx];
   // ponytail: per-line view; a `catch (e) {` sample inside a multi-line template still matches.
@@ -627,7 +635,7 @@ function shortcutItems(rec, lines, idx, cleaned, testStart) {
   if (EMPTY_CATCH_RE.test(cleaned) || emptyNextLine) {
     out.push(makeItem('act', 'empty_catch', rec.entry.path, idx + 1, 'empty catch', 'Swallowed error in empty catch block'));
   }
-  const hatch = idx < testStart ? escapeHatchOnLine(raw, cleaned, lines[idx - 1] ?? '', rec.ext) : null;
+  const hatch = !inRustTest ? escapeHatchOnLine(raw, cleaned, lines[idx - 1] ?? '', rec.ext) : null;
   if (hatch) {
     const why = hatch.bucket === 'act' ? ' without a written reason' : '';
     out.push(makeItem(hatch.bucket, 'escape_hatch', rec.entry.path, idx + 1, hatch.label, `Added ${hatch.label}${why}: ${raw.trim().slice(0, 80)}`));
@@ -653,15 +661,17 @@ export function detectAddedLineSmells(records, opts = {}) {
     const lines = rec.headContent.split(/\r?\n/);
     const ranges = rec.diff.addedRanges;
     const isCli = CLI_PATH_RE.test(rec.entry.path);
-    const testStart = rustTestStart(lines, rec.ext);
+    const rustTestLines =
+      rec.bucket === 'prod' && RS_EXTS.has(rec.ext) ? findRustTestLineIndices(lines) : null;
 
     for (let idx = 0; idx < lines.length; idx += 1) {
       const lineNo = idx + 1;
       if (!inRanges(lineNo, ranges)) continue;
       const raw = lines[idx];
       const cleaned = stripLiteralsAndLineComments(raw, rec.ext);
+      const inRustTest = rustTestLines?.has(idx) === true;
 
-      if (rec.bucket === 'prod') {
+      if (rec.bucket === 'prod' && !inRustTest) {
         if (COMMENTED_CODE_LINE_RE.test(raw)) {
           items.push(makeItem('act', 'commented_code', rec.entry.path, lineNo, 'commented-out code', `Added commented-out code: ${raw.trim().slice(0, 80)}`));
         }
@@ -671,10 +681,10 @@ export function detectAddedLineSmells(records, opts = {}) {
         if (STALE_MARKER_LINE_RE.test(raw) && !matchesKnownDeferral(raw, knownDeferrals)) {
           items.push(makeItem('act', 'unregistered_todo', rec.entry.path, lineNo, 'unregistered TODO/FIXME', `Added marker with no matching deferral/finding: ${raw.trim().slice(0, 80)}`));
         }
-        items.push(...shortcutItems(rec, lines, idx, cleaned, testStart));
+        items.push(...shortcutItems(rec, lines, idx, cleaned, false));
       }
 
-      if (rec.bucket === 'tests') {
+      if (rec.bucket === 'tests' || inRustTest) {
         if (SKIPPED_TEST_LINE_RE.test(cleaned)) {
           items.push(makeItem('act', 'test_hygiene', rec.entry.path, lineNo, 'skipped/focused test', `Added skipped or focused test: ${raw.trim().slice(0, 80)}`));
         }
@@ -929,6 +939,7 @@ export function detectSymbolsAndNotes(cwd, records, opts) {
       const isEntry =
         ENTRYPOINT_STEMS.has(stem.toLowerCase()) ||
         CLI_PATH_RE.test(rec.entry.path) ||
+        SCRIPT_MAIN_RE.test(content) ||
         declaredEntrypoints.has(stem) ||
         spineText.includes(rec.entry.path) ||
         spineText.includes(base);

@@ -5,13 +5,17 @@
 ## Commands
 
 ```bash
-forge quality --worktree [--session <id>] [--json]      # implementer REFACTOR self-check
-forge quality assess --group <name> [--tasks <ids>]     # writes tasks/<group>/quality.{json,md}
-forge quality assess --session [--session <id>]         # whole-change rollup + whole-repo dup scan
-forge quality summary [--session <id>] [--json]         # renders quality-summary.{json,md}
-forge quality --range <a>..<b> [--json]                 # ad-hoc range check (no session needed)
-forge quality context --files <a,b> [--text "<task>"]  # implementer brief: rules, hotspots, reuse candidates
+forge quality --worktree [--cwd <dir>] [--session <id>] [--json]      # implementer REFACTOR self-check
+forge quality assess --group <name> [--tasks <ids>] [--range <a>..<b>] [--cwd <dir>]  # writes tasks/<group>/quality.{json,md}
+forge quality assess --session [--cwd <dir>] [--session <id>]         # whole-change rollup + whole-repo dup scan
+forge quality summary [--cwd <dir>] [--session <id>] [--json]         # renders quality-summary.{json,md}
+forge quality --range <a>..<b> [--cwd <dir>] [--json]                 # ad-hoc range check (no session needed)
+forge quality context --files <a,b> [--text "<task>"] [--cwd <dir>]   # implementer brief: rules, hotspots, reuse candidates
 ```
+
+When edits live in a separate git worktree (e.g. a multi-repo worktree whose session stays in the main checkout), pass `--worktree-path <dir>` to `forge new` (recorded as `session.worktreePath`) or `--cwd <dir>` to any `forge quality` subcommand so quality checks scan that worktree and its nested repos instead of the main checkout.
+
+Manual `--disposition report-only` is accepted only when policy is already report-only (`quality.cleanup != auto`, `git.checkpoint = off`, or a high-risk group); on eligible `auto` groups, clean and re-assess, mark `--disposition reverted --reason "<why>"` if cleanup broke tests, or waive explicitly via `forge group close --group <name> --quality-waived "<reason>"`.
 
 ## Two buckets (`act` vs `note`)
 

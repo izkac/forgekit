@@ -122,7 +122,11 @@ export const FOR_DIFF_CARRIED_CAP = 20;
  * @returns {string[]}
  */
 export function changedBasenames(range, cwd = process.cwd()) {
-  const r = spawnSync('git', ['diff', '--name-only', range], { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', ['diff', '--name-only', range], {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
   if (r.status !== 0) {
     throw new Error(`git diff --name-only ${range} failed: ${(r.stderr || r.error?.message || '').trim()}`);
   }

@@ -7,6 +7,8 @@
  *   forge new <slug> [--chat-id <id>] [--signal <text>]
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   appendPhaseHistory,
@@ -32,7 +34,7 @@ import { nestedBaseCommits } from './lib/nested-repos.mjs';
 
 function usage() {
   process.stderr.write(
-    'Usage: forge new <slug> [--chat-id <id>] [--signal <text>]\n',
+    'Usage: forge new <slug> [--chat-id <id>] [--signal <text>] [--worktree-path <dir>]\n',
   );
   process.exit(1);
 }
@@ -43,6 +45,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') usage();
 const slug = args[0];
 let cursorChatId = null;
 let signalText = null;
+let worktreePath = null;
 for (let i = 1; i < args.length; i += 1) {
   if (args[i] === '--chat-id' && args[i + 1]) {
     cursorChatId = args[i + 1];
@@ -50,7 +53,15 @@ for (let i = 1; i < args.length; i += 1) {
   } else if (args[i] === '--signal' && args[i + 1]) {
     signalText = args[i + 1];
     i += 1;
+  } else if ((args[i] === '--worktree-path' || args[i] === '--workdir' || args[i] === '--cwd') && args[i + 1]) {
+    worktreePath = path.resolve(args[i + 1]);
+    i += 1;
   }
+}
+
+if (worktreePath && !fs.existsSync(worktreePath)) {
+  process.stderr.write(`forge new: --worktree-path does not exist: ${worktreePath}\n`);
+  process.exit(1);
 }
 
 ensureForgeLayout();
@@ -73,20 +84,24 @@ session.features = { tddEvidence: true };
 appendPhaseHistory(session, session.phase, session.createdAt);
 if (cursorChatId) session.cursorChatId = cursorChatId;
 
+if (worktreePath) session.worktreePath = worktreePath;
+
 // Where this session started, so reviewers have a diff range even when the
 // project never enables checkpoints (and `forge checkpoint --range` has a
-// base from commit one).
-const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' });
+// base from commit one). When edits live in a separate worktree, read git
+// bases from that worktree rather than the main checkout.
+const codeRoot = worktreePath || REPO_ROOT;
+const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: codeRoot, encoding: 'utf8' });
 if (head.status === 0) {
   session.baseCommit = head.stdout.trim();
   const branch = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-    cwd: REPO_ROOT,
+    cwd: codeRoot,
     encoding: 'utf8',
   });
   if (branch.status === 0) session.branch = branch.stdout.trim();
 }
 
-const nested = nestedBaseCommits(REPO_ROOT);
+const nested = nestedBaseCommits(codeRoot);
 if (Object.keys(nested).length > 0) session.nestedBaseCommits = nested;
 
 let checkpointWarning = null;
