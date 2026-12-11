@@ -3,16 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runRecordEvidence } from './record-evidence.mjs';
 import { leasePathFor } from './lib/lease.mjs';
+import { holdLeaseInChild, onLeaseWait } from './test-support/lease-holder.mjs';
 
-const MODULE_URL = pathToFileURL(fileURLToPath(new URL('./lib/lease.mjs', import.meta.url))).href;
 const FIXED_NOW = () => new Date('2026-06-05T15:04:22.000Z');
 const SESSION = 'sess-lock';
 const SLUG = 'lock-slug';
-const HOLD_MS = 1500;
 
 function makeFixture() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'forge-evlock-')));
@@ -49,41 +46,23 @@ function tier3Opts(overrides, marker, exitCode = 0) {
   };
 }
 
-/** Another process holds the lock for HOLD_MS, writes its release time to `releasedAt`, then releases. */
+/** Another process holds tier3 until `release()`, writing its release time to `releasedAt` first. */
 function holdFromChild(dir, releasedAt) {
-  const code = `
-    import(${JSON.stringify(MODULE_URL)}).then(({ acquireLease }) => {
-      const release = acquireLease({ name: 'tier3', cwd: ${JSON.stringify(dir)}, sessionId: 'other-sess', slug: 'other-slug', pollMs: 25, notify: () => {} });
-      console.log('held');
-      setTimeout(() => {
-        require('node:fs').writeFileSync(${JSON.stringify(releasedAt)}, String(Date.now()));
-        release();
-      }, ${HOLD_MS});
-    });
-  `;
-  const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const exited = new Promise((resolve) => child.on('exit', resolve));
-  const held = new Promise((resolve, reject) => {
-    child.stdout.on('data', (d) => {
-      if (String(d).includes('held')) resolve();
-    });
-    child.on('exit', () => reject(new Error('child exited before holding the lock')));
-  });
-  return { child, held, exited };
+  return holdLeaseInChild({ cwd: dir, name: 'tier3', sessionId: 'other-sess', slug: 'other-slug', releasedAt });
 }
 
 test('scope group does not take the lock: it runs while another process holds it', async () => {
   const { dir, ledger } = makeFixture();
   const marker = path.join(dir, 'ran-group');
-  const { child, held, exited } = holdFromChild(dir, path.join(dir, 'released-group'));
+  const { child, held, exited, release } = holdFromChild(dir, path.join(dir, 'released-group'));
   await held;
-  const t0 = Date.now();
-  const res = runRecordEvidence(tier3Opts({ scope: 'group' }, marker), dir, FIXED_NOW);
-  const elapsed = Date.now() - t0;
+  // The holder never lets go during the run: had it waited on tier3, it would hang, not pass.
+  const { result: res, waited } = onLeaseWait(release, () => runRecordEvidence(tier3Opts({ scope: 'group' }, marker), dir, FIXED_NOW));
   assert.equal(res.exitCode, 0, res.message);
-  assert.ok(elapsed < HOLD_MS / 2, `scoped run took ${elapsed}ms; it must not wait for the lock`);
+  assert.equal(waited, false, 'scoped run must not wait for the lock');
   assert.equal(JSON.parse(fs.readFileSync(leasePathFor(dir, 'tier3'), 'utf8')).pid, child.pid, 'holder is untouched');
   assert.equal(JSON.parse(fs.readFileSync(ledger, 'utf8').trim()).scope, 'group');
+  release();
   assert.equal(await exited, 0);
 });
 
@@ -91,13 +70,11 @@ test('scope full waits for the holder, runs after it releases, stamps, and frees
   const { dir, ledger } = makeFixture();
   const marker = path.join(dir, 'ran-full');
   const releasedAt = path.join(dir, 'released-full');
-  const { held, exited } = holdFromChild(dir, releasedAt);
+  const { held, exited, release } = holdFromChild(dir, releasedAt);
   await held;
-  const t0 = Date.now();
-  const res = runRecordEvidence(tier3Opts({ scope: 'full' }, marker), dir, FIXED_NOW);
-  const elapsed = Date.now() - t0;
+  const { result: res, waited } = onLeaseWait(release, () => runRecordEvidence(tier3Opts({ scope: 'full' }, marker), dir, FIXED_NOW));
   assert.equal(res.exitCode, 0, res.message);
-  assert.ok(elapsed >= HOLD_MS / 2, `full run took ${elapsed}ms; it must wait for the holder`);
+  assert.ok(waited, 'full run must wait for the holder');
   const startedRunning = Number(fs.readFileSync(marker, 'utf8'));
   const released = Number(fs.readFileSync(releasedAt, 'utf8'));
   assert.ok(startedRunning >= released, 'command started before the holder released the lock');
@@ -112,11 +89,10 @@ test('the default scope is full and locks; a failing command still releases the 
   const { dir, ledger } = makeFixture();
   const marker = path.join(dir, 'ran-default');
   const releasedAt = path.join(dir, 'released-default');
-  const { held, exited } = holdFromChild(dir, releasedAt);
+  const { held, exited, release } = holdFromChild(dir, releasedAt);
   await held;
-  const t0 = Date.now();
-  const res = runRecordEvidence(tier3Opts({}, marker, 1), dir, FIXED_NOW);
-  assert.ok(Date.now() - t0 >= HOLD_MS / 2, 'default (full) scope must wait');
+  const { result: res, waited } = onLeaseWait(release, () => runRecordEvidence(tier3Opts({}, marker, 1), dir, FIXED_NOW));
+  assert.ok(waited, 'default (full) scope must wait');
   assert.equal(res.exitCode, 1);
   assert.equal(JSON.parse(fs.readFileSync(ledger, 'utf8').trim()).ok, false);
   assert.equal(fs.existsSync(leasePathFor(dir, 'tier3')), false, 'lock is released after a failing run');

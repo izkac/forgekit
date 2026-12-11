@@ -3,15 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { leasePathFor } from './lib/lease.mjs';
+import { holdLeaseInChild } from './test-support/lease-holder.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/forge.mjs', import.meta.url));
-const MODULE_URL = pathToFileURL(fileURLToPath(new URL('./lib/lease.mjs', import.meta.url))).href;
 const HELD = 'FORGE_LEASES_HELD';
 const SESSION = 'sess-reentrant';
-const INNER_WAIT_MS = 5000;
 
 /** A temp git project with an active session; `db` is configured to guard commands containing `db-guarded`. */
 function makeProject() {
@@ -50,23 +49,9 @@ function prelude(lock) {
 const readPid = () => { try { return JSON.parse(fs.readFileSync(${JSON.stringify(lock)}, 'utf8')).pid; } catch { return null; } };\n`;
 }
 
-/** Another process holds `db` for holdMs through the module. */
-function holdFromChild(cwd, holdMs = 8000) {
-  const code = `
-    import(${JSON.stringify(MODULE_URL)}).then(({ acquireLease }) => {
-      const release = acquireLease({ cwd: ${JSON.stringify(cwd)}, name: 'db', sessionId: 'a-sess', slug: 'holder-a', pollMs: 25, notify: () => {} });
-      console.log('held');
-      setTimeout(() => { release(); }, ${holdMs});
-    });
-  `;
-  const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const held = new Promise((resolve, reject) => {
-    child.stdout.on('data', (d) => {
-      if (String(d).includes('held')) resolve();
-    });
-    child.on('exit', () => reject(new Error('child exited before holding the lease')));
-  });
-  return { child, held };
+/** Another process holds `db` through the module until `release()`. */
+function holdFromChild(cwd) {
+  return holdLeaseInChild({ cwd, name: 'db', sessionId: 'a-sess', slug: 'holder-a' });
 }
 
 test('a wrapped script matched by its own lease runs its inner `forge lease` at once, and the outer keeps the lock throughout', () => {
@@ -78,7 +63,7 @@ test('a wrapped script matched by its own lease runs its inner `forge lease` at 
     dir,
     'outer.js',
     `${prelude(lock)}const before = readPid(); const t0 = Date.now();
-const r = spawnSync(process.execPath, [${JSON.stringify(BIN)}, 'lease', 'db', '--wait-ms', '${INNER_WAIT_MS}', '--', process.execPath, ${JSON.stringify(probe)}], { stdio: 'inherit', env: process.env });
+const r = spawnSync(process.execPath, [${JSON.stringify(BIN)}, 'lease', 'db', '--wait-ms', '0', '--', process.execPath, ${JSON.stringify(probe)}], { stdio: 'inherit', env: process.env });
 fs.writeFileSync(${JSON.stringify(outerOut)}, JSON.stringify({ before, after: readPid(), status: r.status, elapsed: Date.now() - t0, held: process.env.${HELD} }));`,
   );
 
@@ -86,8 +71,8 @@ fs.writeFileSync(${JSON.stringify(outerOut)}, JSON.stringify({ before, after: re
   assert.equal(res.status, 0, res.stderr);
   const o = JSON.parse(fs.readFileSync(outerOut, 'utf8'));
   const p = JSON.parse(fs.readFileSync(probeOut, 'utf8'));
+  // --wait-ms 0: had the inner call not re-entered, the outer's live lease makes it exit 75 at once.
   assert.equal(o.status, 0, `inner forge lease db failed (it waited on its own parent?): ${res.stderr}`);
-  assert.ok(o.elapsed < INNER_WAIT_MS, `inner took ${o.elapsed}ms: it waited`);
   assert.equal(typeof o.before, 'number', 'the outer lease names a pid while its command runs');
   assert.notEqual(o.before, process.pid);
   assert.equal(p.pid, o.before, 'while the inner command runs, db.lock still names the outer holder');
@@ -111,7 +96,7 @@ test('a stale variable naming a dead pid does not bypass a real holder', async (
   const { dir } = makeProject();
   const marker = path.join(dir, 'ran');
   const dead = spawnSync(process.execPath, ['-e', '']).pid;
-  const { child, held } = holdFromChild(dir);
+  const { held, release } = holdFromChild(dir);
   await held;
   try {
     const res = forge(
@@ -122,7 +107,7 @@ test('a stale variable naming a dead pid does not bypass a real holder', async (
     assert.equal(res.status, 75, res.stderr);
     assert.equal(fs.existsSync(marker), false, 'the command ran although a real holder has db');
   } finally {
-    child.kill();
+    release();
   }
 });
 
@@ -141,7 +126,7 @@ test('a variable naming a live pid that does not hold the lock falls back to nor
 
   // Real holder A: the live-but-wrong pid must not skip the wait.
   const marker = path.join(dir, 'ran');
-  const { child, held } = holdFromChild(dir);
+  const { held, release } = holdFromChild(dir);
   await held;
   try {
     const busy = forge(
@@ -152,7 +137,7 @@ test('a variable naming a live pid that does not hold the lock falls back to nor
     assert.equal(busy.status, 75, busy.stderr);
     assert.equal(fs.existsSync(marker), false);
   } finally {
-    child.kill();
+    release();
   }
 });
 

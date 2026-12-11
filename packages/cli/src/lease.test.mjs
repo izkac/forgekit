@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { acquireLease, leasePathFor, listLeases, isValidLeaseName, LeaseBusyError } from './lib/lease.mjs';
+import { holdLeaseInChild } from './test-support/lease-holder.mjs';
 
-const MODULE_URL = pathToFileURL(fileURLToPath(new URL('./lib/lease.mjs', import.meta.url))).href;
-const HOLD_MS = 1500;
 const POLL_MS = 25;
+
+/** Child holding lease `name` until the test calls `release()`. */
+function holdFromChild(cwd, slug, name = 'tier3') {
+  return holdLeaseInChild({ cwd, name, slug });
+}
 
 // `.native` expands Windows 8.3 short names (CI's TEMP is C:\Users\RUNNER~1\…) the way git does;
 // plain realpathSync keeps them, so expected paths would not match git's output.
@@ -23,33 +26,13 @@ function git(cwd, ...args) {
   return res.stdout;
 }
 
-/** A pid that belonged to a process that has exited. */
-function deadPid() {
-  const res = spawnSync(process.execPath, ['-e', '']);
-  return res.pid;
-}
-
 /**
- * Child process that takes the lock through the module, reports `held`, keeps it
- * for HOLD_MS, then releases. Resolves once the child has reported `held`.
+ * A pid no process has. Not the pid of a child that just exited: Windows hands those out again
+ * quickly, so under load the "dead" holder could be a live stranger. This is above every OS's pid
+ * range (Linux pid_max <= 2^22, Windows pids are multiples of 4 well below it), so kill(pid, 0) says ESRCH.
  */
-function holdFromChild(cwd, slug, name = 'tier3') {
-  const code = `
-    import(${JSON.stringify(MODULE_URL)}).then(({ acquireLease }) => {
-      const release = acquireLease({ cwd: ${JSON.stringify(cwd)}, name: ${JSON.stringify(name)}, sessionId: 'child-sess', slug: ${JSON.stringify(slug)}, pollMs: ${POLL_MS}, notify: () => {} });
-      console.log('held');
-      setTimeout(() => { release(); }, ${HOLD_MS});
-    });
-  `;
-  const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const exited = new Promise((resolve) => child.on('exit', resolve));
-  const held = new Promise((resolve, reject) => {
-    child.stdout.on('data', (d) => {
-      if (String(d).includes('held')) resolve();
-    });
-    child.on('exit', () => reject(new Error('child exited before holding the lock')));
-  });
-  return { child, held, exited };
+function deadPid() {
+  return 2147483644;
 }
 
 test('leasePathFor: non-git project uses .forge/leases/tier3.lock', () => {
@@ -108,13 +91,24 @@ test('release never removes a lock that names another pid', () => {
 test('waits while a live process holds the lock, names the holder, then proceeds after release', async () => {
   const dir = tmp('forge-lock-live-');
   const lock = leasePathFor(dir, 'tier3');
-  const { child, held, exited } = holdFromChild(dir, 'holder-slug');
+  const releasedAt = path.join(dir, 'released');
+  const holder = holdLeaseInChild({ cwd: dir, name: 'tier3', slug: 'holder-slug', releasedAt });
+  const { child, held, exited } = holder;
   await held;
   const notes = [];
-  const t0 = Date.now();
-  const release = acquireLease({ name: 'tier3', cwd: dir, sessionId: 'parent', slug: 'parent-slug', pollMs: POLL_MS, notify: (m) => notes.push(m) });
-  const elapsed = Date.now() - t0;
-  assert.ok(elapsed >= HOLD_MS / 2, `waited ${elapsed}ms, expected at least ${HOLD_MS / 2}ms`);
+  // The holder lets go only once this acquire is really waiting, and slowly: several polls pass.
+  const release = acquireLease({
+    name: 'tier3',
+    cwd: dir,
+    sessionId: 'parent',
+    slug: 'parent-slug',
+    pollMs: POLL_MS,
+    notify: (m) => {
+      notes.push(m);
+      holder.release();
+    },
+  });
+  assert.ok(Date.now() >= Number(fs.readFileSync(releasedAt, 'utf8')), 'acquired before the holder released');
   assert.equal(notes.length, 1, 'waiting notice is printed once, not per poll');
   assert.ok(notes[0].includes('holder-slug'), notes[0]);
   assert.ok(notes[0].includes(String(child.pid)), notes[0]);
@@ -160,15 +154,22 @@ test('takes over an unparseable lock once it is old, but not while it is fresh',
 
   // Fresh garbage may be a live holder mid-write: keep waiting until it goes away.
   fs.writeFileSync(lock, '{not json');
-  const remover = spawn(process.execPath, ['-e', `setTimeout(() => require('node:fs').unlinkSync(${JSON.stringify(lock)}), ${HOLD_MS})`], { stdio: 'ignore' });
-  const exited = new Promise((resolve) => remover.on('exit', resolve));
   const notes = [];
-  const t0 = Date.now();
-  const fresh = acquireLease({ name: 'tier3', cwd: dir, sessionId: 'b', slug: 'b', pollMs: POLL_MS, notify: (m) => notes.push(m) });
-  assert.ok(Date.now() - t0 >= HOLD_MS / 2, 'fresh unparseable lock must be waited on');
-  assert.equal(notes.length, 1);
+  const fresh = acquireLease({
+    name: 'tier3',
+    cwd: dir,
+    sessionId: 'b',
+    slug: 'b',
+    pollMs: POLL_MS,
+    // Waiting (not taking over) is what prints the notice; the "holder" goes away only then.
+    notify: (m) => {
+      notes.push(m);
+      fs.unlinkSync(lock);
+    },
+  });
+  assert.equal(notes.length, 1, 'fresh unparseable lock must be waited on');
+  assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).pid, process.pid);
   fresh();
-  await exited;
 });
 
 test('fails open when the lock cannot be created: warns naming the path, release is a no-op', () => {
@@ -205,22 +206,22 @@ test('a named lease lives at leases/<name>.lock under the git common dir and rec
 
 test('two different lease names do not block each other', async () => {
   const dir = tmp('forge-lease-names-');
-  const { held, exited } = holdFromChild(dir, 'db-holder', 'db');
+  const { held, exited, release: releaseDb } = holdFromChild(dir, 'db-holder', 'db');
   await held;
   const notes = [];
-  const t0 = Date.now();
-  const release = acquireLease({ cwd: dir, name: 'web', sessionId: 'p', slug: 'p', pollMs: 3000, notify: (m) => notes.push(m) });
-  assert.ok(Date.now() - t0 < HOLD_MS / 2, 'a different name must be free while db is held');
+  // waitMs 0: blocked by db, this would throw LeaseBusyError instead of acquiring.
+  const release = acquireLease({ cwd: dir, name: 'web', sessionId: 'p', slug: 'p', waitMs: 0, pollMs: 3000, notify: (m) => notes.push(m) });
   assert.deepEqual(notes, []);
   assert.equal(JSON.parse(fs.readFileSync(leasePathFor(dir, 'db'), 'utf8')).slug, 'db-holder', 'db is still held by the child');
   assert.equal(JSON.parse(fs.readFileSync(leasePathFor(dir, 'web'), 'utf8')).pid, process.pid);
   release();
+  releaseDb();
   assert.equal(await exited, 0);
 });
 
 test('waitMs expiry throws LeaseBusyError carrying the lease and the live holder', async () => {
   const dir = tmp('forge-lease-busy-');
-  const { child, held, exited } = holdFromChild(dir, 'busy-holder', 'db');
+  const { child, held, exited, release } = holdFromChild(dir, 'busy-holder', 'db');
   await held;
   const waitMs = 300;
   const t0 = Date.now();
@@ -241,8 +242,8 @@ test('waitMs expiry throws LeaseBusyError carrying the lease and the live holder
   assert.ok(err.message.includes(String(child.pid)), err.message);
   assert.ok(err.message.includes(err.holder.startedAt), err.message);
   assert.ok(elapsed >= waitMs, `gave up after ${elapsed}ms, before waitMs ${waitMs}`);
-  assert.ok(elapsed < HOLD_MS, `waited ${elapsed}ms, as long as the holder held it`);
   assert.equal(JSON.parse(fs.readFileSync(leasePathFor(dir, 'db'), 'utf8')).pid, child.pid, 'holder is untouched');
+  release();
   assert.equal(await exited, 0);
 });
 
@@ -250,9 +251,11 @@ test('a finite waitMs still acquires a free lease and a lease released within th
   const dir = tmp('forge-lease-bounded-');
   const free = acquireLease({ cwd: dir, name: 'db', waitMs: 0, pollMs: POLL_MS, notify: () => {} });
   free();
-  const { held, exited } = holdFromChild(dir, 'short-holder', 'db');
+  const holder = holdFromChild(dir, 'short-holder', 'db');
+  const { held, exited } = holder;
   await held;
-  const release = acquireLease({ cwd: dir, name: 'db', waitMs: HOLD_MS * 10, pollMs: POLL_MS, notify: () => {} });
+  // The holder lets go once this acquire is waiting, well inside the wait.
+  const release = acquireLease({ cwd: dir, name: 'db', waitMs: 60_000, pollMs: POLL_MS, notify: () => holder.release() });
   assert.equal(JSON.parse(fs.readFileSync(leasePathFor(dir, 'db'), 'utf8')).pid, process.pid);
   release();
   await exited;
@@ -294,7 +297,7 @@ test('listLeases: empty array when the leases dir does not exist', () => {
 test('listLeases reports every *.lock with its holder and liveness, and ignores other files', async () => {
   const dir = tmp('forge-lease-list-');
   const dead = deadPid();
-  const { child, held, exited } = holdFromChild(dir, 'live-holder', 'db');
+  const { child, held, exited, release } = holdFromChild(dir, 'live-holder', 'db');
   await held;
   const deadHolder = { name: 'old', pid: dead, sessionId: 'o', slug: 'dead-holder', cwd: dir, startedAt: new Date().toISOString() };
   fs.writeFileSync(leasePathFor(dir, 'old'), JSON.stringify(deadHolder));
@@ -317,12 +320,13 @@ test('listLeases reports every *.lock with its holder and liveness, and ignores 
   assert.deepEqual(byName.old.holder, deadHolder);
   assert.equal(byName.broken.holder, null);
   assert.equal(byName.broken.alive, false);
+  release();
   assert.equal(await exited, 0);
 });
 
 test('an already-expired wait throws LeaseBusyError without printing a waiting notice', async () => {
   const dir = tmp('forge-lease-expired-');
-  const { child, held, exited } = holdFromChild(dir, 'expired-holder', 'db');
+  const { child, held, exited, release } = holdFromChild(dir, 'expired-holder', 'db');
   await held;
   const notes = [];
   let err;
@@ -334,5 +338,6 @@ test('an already-expired wait throws LeaseBusyError without printing a waiting n
   assert.ok(err instanceof LeaseBusyError, `expected LeaseBusyError, got ${err}`);
   assert.equal(err.holder.pid, child.pid);
   assert.deepEqual(notes, [], 'no "waiting" line when the deadline had already passed');
+  release();
   assert.equal(await exited, 0);
 });
